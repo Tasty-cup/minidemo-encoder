@@ -52,6 +52,28 @@ type RoundInfo struct {
 type C4HolderInfo struct {
 	RoundNum   int    `json:"round"`
 	PlayerName string `json:"player_name"`
+	SteamID    uint64 `json:"steamid,omitempty"`
+}
+
+type C4StateInfo struct {
+	RoundNum   int     `json:"round"`
+	State      string  `json:"state"`
+	PlayerName string  `json:"player_name,omitempty"`
+	SteamID    uint64  `json:"steamid,omitempty"`
+	Position   string  `json:"position,omitempty"`
+	CapturedAt string  `json:"captured_at"`
+}
+
+type BombPlantInfo struct {
+	Round                    int     `json:"round"`
+	PlayerName               string  `json:"player_name"`
+	Site                     string  `json:"site"`
+	BeginTick                int     `json:"begin_tick"`
+	PlantTick                int     `json:"plant_tick"`
+	BeginTimeFromRoundStart  float64 `json:"begin_time_from_round_start"`
+	PlantTimeFromRoundStart  float64 `json:"plant_time_from_round_start"`
+	BeginTimeAfterFreeze     float64 `json:"begin_time_after_freeze"`
+	PlantTimeAfterFreeze     float64 `json:"plant_time_after_freeze"`
 }
 
 type ChatMessage struct {
@@ -95,6 +117,9 @@ var (
 	targetFrameRate   float64 = 128.0
 
 	allC4Holders    []C4HolderInfo
+	allC4States     []C4StateInfo
+	allBombPlants   []BombPlantInfo
+	pendingBombPlant *BombPlantInfo
 	allChatMessages []ChatMessage
 	allRoundsSpawns []RoundSpawnData
 	allPlayersInfo  map[string]*PlayerInfo
@@ -246,6 +271,25 @@ func getAdjustedTime(tickDiff int, tickRate float64) float64 {
 	return float64(tickDiff) / tickRate
 }
 
+func getBombsiteName(site events.Bombsite) string {
+	switch site {
+	case events.BombsiteA:
+		return "A"
+	case events.BombsiteB:
+		return "B"
+	default:
+		return "Unknown"
+	}
+}
+
+func getRoundTimes(round *RoundInfo, tick int, tickRate float64) (float64, float64) {
+	if round == nil {
+		return 0, 0
+	}
+	return getAdjustedTime(tick-round.freezetimeStart, tickRate),
+		getAdjustedTime(tick-round.freezetimeEnd, tickRate)
+}
+
 func saveDemoInfo() {
 	infoFile := filepath.Join(outputBaseDir, "demo_info.json")
 
@@ -312,8 +356,18 @@ func Start(filePath string) {
 	allRoundsFreezeInfo = make([]string, 0)
 	allFreezeDurations = make([]float64, 0)
 	allPurchaseData = make(AllRoundsPurchaseData)
+	allMoneyData = &MoneyData{RoundMoney: make(map[string]map[string]map[string]int, 30)}
+	rawMoneyData = &MoneyData{RoundMoney: make(map[string]map[string]map[string]int, 30)}
 	weaponTracker = NewWeaponTracker()
 	allC4Holders = make([]C4HolderInfo, 0)
+	allC4States = make([]C4StateInfo, 0)
+	allBombPlants = make([]BombPlantInfo, 0)
+	pendingBombPlant = nil
+	allBuyDrops = make([]BuyDropRecord, 0)
+	allWeaponDrops = make([]WeaponDropRecord, 0)
+	allRoundsSpawns = make([]RoundSpawnData, 0)
+	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
+	pendingWeaponDrops = make(map[string][]int)
 	allPlayersInfo = make(map[string]*PlayerInfo)
 	allChatMessages = make([]ChatMessage, 0)
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
@@ -414,94 +468,20 @@ func Start(filePath string) {
 
 		currentTick := gs.IngameTick()
 		steamID := e.Player.SteamID64
-		weaponName := getEquipmentName(e.Weapon)
 
 		// 记录拾取的槽位
 		key := TickPlayer{currentTick, steamID}
 		recentPickups[key] = getWeaponSlot(e.Weapon.Type)
 
-		// 判断是购买还是拾起
-		isPurchase := false
-		isPickup := false
-
-		if weaponTracker.IsNewWeapon(e.Weapon) {
-			isPurchase = true
-		} else if weaponTracker.IsPickupFromGround(e.Weapon, steamID) {
-			isPickup = true
-		} else {
-			if isGrenadeType(e.Weapon.Type) {
-				if currentRound != nil && e.Player.IsInBuyZone() {
-					if currentRound.inFreezeTime || currentTick <= currentRound.buyTimeEnd {
-						isPurchase = true
-					}
-				}
-			}
+		// 购买由原始 item_purchase 事件负责记录；ItemPickup 这里只判断地面拾取。
+		isPickup := weaponTracker.IsPickupFromGround(e.Weapon, steamID)
+		if !weaponTracker.HasSeenWeapon(e.Weapon) {
+			weaponTracker.RegisterExistingWeapon(e.Weapon)
 		}
 
 		// late_start：只在 buyTimeEnd 期间补充缺失装备
 		if recordMode == "late_start" && currentRound != nil && !currentRound.inFreezeTime {
-			if isPurchase && currentTick <= currentRound.buyTimeEnd {
-				var teamMap map[string]*PlayerPurchaseData
-				if e.Player.Team == common.TeamTerrorists {
-					teamMap = currentRoundPurchases.T
-				} else if e.Player.Team == common.TeamCounterTerrorists {
-					teamMap = currentRoundPurchases.CT
-				}
-
-				if teamMap != nil {
-					playerName := e.Player.Name
-					if playerData, exists := teamMap[playerName]; exists {
-						processed, newInventory := processBuyTimeInventory(weaponName, playerData.InitialInventory)
-						if processed {
-							playerData.InitialInventory = newInventory
-							ilog.InfoLogger.Printf("  [更新] %s: %s -> %v",
-								playerName, weaponName, newInventory)
-						}
-					}
-				}
-			}
 			return
-		}
-
-		// full购买记录逻辑
-		if currentRound != nil && currentRound.inFreezeTime && !shouldFilterWeapon(weaponName) {
-			if isPurchase || isPickup {
-				dropTime := getAdjustedTime(currentTick-currentRound.freezetimeStart, iParser.TickRate())
-
-				var teamMap map[string]*PlayerPurchaseData
-				if e.Player.Team == common.TeamTerrorists {
-					teamMap = currentRoundPurchases.T
-				} else if e.Player.Team == common.TeamCounterTerrorists {
-					teamMap = currentRoundPurchases.CT
-				}
-
-				if teamMap != nil {
-					playerName := e.Player.Name
-					if _, exists := teamMap[playerName]; !exists {
-						initializePlayerInRound(e.Player, currentRoundPurchases)
-						if e.Player.Team == common.TeamTerrorists {
-							teamMap = currentRoundPurchases.T
-						} else {
-							teamMap = currentRoundPurchases.CT
-						}
-					}
-
-					action := ActionPickup
-					if isPurchase {
-						action = ActionPurchase
-						key := TickPlayer{currentTick, steamID}
-						purchasedThisTick[key] = e.Weapon.UniqueID()
-					}
-
-					record := PurchaseRecord{
-						Time:   dropTime,
-						Item:   weaponName,
-						Slot:   getEquipmentSlot(e.Weapon.Type),
-						Action: action,
-					}
-					teamMap[playerName].Purchases = append(teamMap[playerName].Purchases, record)
-				}
-			}
 		}
 
 		// 拾起USE键
@@ -525,15 +505,16 @@ func Start(filePath string) {
 
 		currentTick := gs.IngameTick()
 
-		// 回合开始1秒内不记录丢弃
-		if currentRound != nil && currentTick < currentRound.dropAllowedTick {
-			return
-		}
 		weaponType := e.Weapon.Type
 		steamID := e.Player.SteamID64
-		weaponName := getEquipmentName(e.Weapon)
 
 		if isGrenadeType(weaponType) {
+			return
+		}
+
+		// 保持现有 REC 逻辑：回合开始1秒内的丢弃不写入回放。
+		if currentRound != nil && currentTick < currentRound.dropAllowedTick {
+			weaponTracker.RegisterDrop(e.Weapon, steamID)
 			return
 		}
 
@@ -565,45 +546,7 @@ func Start(filePath string) {
 			return
 		}
 
-		// full购买追踪逻辑
-		if currentRound != nil && currentRound.inFreezeTime && !shouldFilterWeapon(weaponName) {
-			isNewWeapon := weaponTracker.IsNewWeapon(e.Weapon)
-			weaponTracker.RegisterDrop(e.Weapon, steamID)
-
-			dropTime := getAdjustedTime(currentTick-currentRound.freezetimeStart, iParser.TickRate())
-
-			var teamMap map[string]*PlayerPurchaseData
-			if e.Player.Team == common.TeamTerrorists {
-				teamMap = currentRoundPurchases.T
-			} else if e.Player.Team == common.TeamCounterTerrorists {
-				teamMap = currentRoundPurchases.CT
-			}
-
-			if teamMap != nil {
-				playerName := e.Player.Name
-				if _, exists := teamMap[playerName]; !exists {
-					initializePlayerInRound(e.Player, currentRoundPurchases)
-					if e.Player.Team == common.TeamTerrorists {
-						teamMap = currentRoundPurchases.T
-					} else {
-						teamMap = currentRoundPurchases.CT
-					}
-				}
-
-				action := ActionDrop
-				if isNewWeapon && e.Player.IsInBuyZone() {
-					action = ActionBuyDrop
-				}
-
-				dropRecord := PurchaseRecord{
-					Time:   dropTime,
-					Item:   weaponName,
-					Slot:   getEquipmentSlot(e.Weapon.Type),
-					Action: action,
-				}
-				teamMap[playerName].Purchases = append(teamMap[playerName].Purchases, dropRecord)
-			}
-		}
+		weaponTracker.RegisterDrop(e.Weapon, steamID)
 
 		// 丢弃按键生成
 		if e.Player.IsAlive() {
@@ -633,6 +576,99 @@ func Start(filePath string) {
 				} else {
 					buttonTickMap[key] = dropButton
 				}
+			}
+		}
+	})
+
+	// 直接读取原始 CS:GO 物品事件。
+	// demoinfocs 的 ItemPickup / ItemDrop 会尝试从当前库存反查 Equipment，
+	// 对“购买后直接丢给队友”这种从未真正进入玩家库存的武器并不可靠。
+	iParser.RegisterEventHandler(func(e events.GenericGameEvent) {
+		if currentRound == nil {
+			return
+		}
+		if e.Name != "item_purchase" && e.Name != "item_pickup" && e.Name != "item_remove" {
+			return
+		}
+
+		userIDValue, ok := e.Data["userid"]
+		if !ok || userIDValue == nil {
+			return
+		}
+		gs := iParser.GameState()
+		player := gs.Participants().AllByUserID()[int(userIDValue.GetValShort())]
+		if player == nil {
+			return
+		}
+
+		currentTick := gs.IngameTick()
+		roundTime, liveTime := getRoundTimes(currentRound, currentTick, iParser.TickRate())
+
+		switch e.Name {
+		case "item_purchase":
+			weaponValue, exists := e.Data["weapon"]
+			if !exists || weaponValue == nil {
+				return
+			}
+			item := normalizeEventItemName(weaponValue.GetValString())
+			if item == "" {
+				return
+			}
+
+			rememberRawPurchase(currentRound.roundNum, player, item, currentTick, roundTime, liveTime)
+			appendPurchaseRecord(currentRoundPurchases, player, item, ActionPurchase, roundTime)
+
+			// late_start 模式在冻结结束后仍可能发生合法购买，直接更新最终装备基础。
+			if recordMode == "late_start" && !currentRound.inFreezeTime && currentTick <= currentRound.buyTimeEnd {
+				var teamMap map[string]*PlayerPurchaseData
+				if player.Team == common.TeamTerrorists {
+					teamMap = currentRoundPurchases.T
+				} else if player.Team == common.TeamCounterTerrorists {
+					teamMap = currentRoundPurchases.CT
+				}
+				if teamMap != nil {
+					if playerData, exists := teamMap[player.Name]; exists {
+						processed, newInventory := processBuyTimeInventory(item, playerData.InitialInventory)
+						if processed {
+							playerData.InitialInventory = newInventory
+						}
+					}
+				}
+			}
+
+		case "item_remove":
+			itemValue, exists := e.Data["item"]
+			if !exists || itemValue == nil {
+				return
+			}
+			item := normalizeEventItemName(itemValue.GetValString())
+			if item == "" {
+				return
+			}
+			inBuyWindow := currentRound.inFreezeTime || currentTick <= currentRound.buyTimeEnd
+			before := len(allWeaponDrops)
+			recordRawWeaponDrop(currentRound.roundNum, player, item, currentTick, roundTime, liveTime, inBuyWindow)
+			if len(allWeaponDrops) > before && currentRound.inFreezeTime {
+				drop := allWeaponDrops[len(allWeaponDrops)-1]
+				action := ActionDrop
+				if drop.RecentPurchase {
+					action = ActionBuyDrop
+				}
+				appendPurchaseRecord(currentRoundPurchases, player, item, action, roundTime)
+			}
+
+		case "item_pickup":
+			itemValue, exists := e.Data["item"]
+			if !exists || itemValue == nil {
+				return
+			}
+			item := normalizeEventItemName(itemValue.GetValString())
+			if item == "" {
+				return
+			}
+			wasPurchase, matchedDrop := recordRawWeaponPickup(player, item, currentTick, roundTime, liveTime)
+			if matchedDrop && !wasPurchase && currentRound.inFreezeTime {
+				appendPurchaseRecord(currentRoundPurchases, player, item, ActionPickup, roundTime)
 			}
 		}
 	})
@@ -676,6 +712,23 @@ func Start(filePath string) {
 
 	// USE事件
 
+	// C4持有者事件。HLTV Demo 中回合边界的 Bomb.Carrier 有时尚未同步，
+	// 因此在冻结阶段直接跟踪 bomb_pickup / bomb_dropped，冻结结束时再用
+	// GameState.Bomb().Carrier 做最终校验。
+	iParser.RegisterEventHandler(func(e events.BombPickup) {
+		if currentRound == nil || !currentRound.inFreezeTime || e.Player == nil {
+			return
+		}
+		setC4Holder(currentRound.roundNum, e.Player)
+	})
+
+	iParser.RegisterEventHandler(func(e events.BombDropped) {
+		if currentRound == nil || !currentRound.inFreezeTime {
+			return
+		}
+		clearC4Holder(currentRound.roundNum)
+	})
+
 	// 拆弹开始
 	iParser.RegisterEventHandler(func(e events.BombDefuseStart) {
 		if e.Player == nil {
@@ -710,12 +763,74 @@ func Start(filePath string) {
 
 		currentTick := gs.IngameTick()
 		key := TickPlayer{currentTick, e.Player.SteamID64}
+		if currentRound != nil {
+			beginRoundTime, beginLiveTime := getRoundTimes(currentRound, currentTick, iParser.TickRate())
+			pendingBombPlant = &BombPlantInfo{
+				Round:                   currentRound.roundNum,
+				PlayerName:              e.Player.Name,
+				Site:                    getBombsiteName(e.Site),
+				BeginTick:               currentTick,
+				PlantTick:               -1,
+				BeginTimeFromRoundStart: beginRoundTime,
+				PlantTimeFromRoundStart: -1,
+				BeginTimeAfterFreeze:    beginLiveTime,
+				PlantTimeAfterFreeze:    -1,
+			}
+		}
 
 		if existingButtons, ok := buttonTickMap[key]; ok {
 			buttonTickMap[key] = existingButtons | IN_USE
 		} else {
 			buttonTickMap[key] = IN_USE
 		}
+	})
+
+	iParser.RegisterEventHandler(func(e events.BombPlantAborted) {
+		if pendingBombPlant == nil || e.Player == nil {
+			return
+		}
+		if pendingBombPlant.PlayerName == e.Player.Name {
+			pendingBombPlant = nil
+		}
+	})
+
+	iParser.RegisterEventHandler(func(e events.BombPlanted) {
+		gs := iParser.GameState()
+		if gs.IsWarmupPeriod() || currentRound == nil {
+			return
+		}
+
+		currentTick := gs.IngameTick()
+		plantRoundTime, plantLiveTime := getRoundTimes(currentRound, currentTick, iParser.TickRate())
+
+		plant := BombPlantInfo{
+			Round:                   currentRound.roundNum,
+			Site:                    getBombsiteName(e.Site),
+			BeginTick:               -1,
+			PlantTick:               currentTick,
+			BeginTimeFromRoundStart: -1,
+			PlantTimeFromRoundStart: plantRoundTime,
+			BeginTimeAfterFreeze:    -1,
+			PlantTimeAfterFreeze:    plantLiveTime,
+		}
+		if e.Player != nil {
+			plant.PlayerName = e.Player.Name
+		}
+
+		if pendingBombPlant != nil && pendingBombPlant.Round == currentRound.roundNum {
+			plant.BeginTick = pendingBombPlant.BeginTick
+			plant.BeginTimeFromRoundStart = pendingBombPlant.BeginTimeFromRoundStart
+			plant.BeginTimeAfterFreeze = pendingBombPlant.BeginTimeAfterFreeze
+			if plant.PlayerName == "" {
+				plant.PlayerName = pendingBombPlant.PlayerName
+			}
+			if plant.Site == "Unknown" {
+				plant.Site = pendingBombPlant.Site
+			}
+		}
+
+		allBombPlants = append(allBombPlants, plant)
+		pendingBombPlant = nil
 	})
 
 	// 救援人质
@@ -784,17 +899,28 @@ func Start(filePath string) {
 		allPurchaseData[fmt.Sprintf("round%d", roundNum)] = currentRoundPurchases
 
 		weaponTracker = NewWeaponTracker()
+		recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
+		pendingWeaponDrops = make(map[string][]int)
+		pendingBombPlant = nil
 		playerLastScopedState = make(map[uint64]bool)
 
 		Players := getAllPlayers(gs)
 		for _, player := range Players {
 			if player != nil {
+				for _, weapon := range player.Weapons() {
+					weaponTracker.RegisterExistingWeapon(weapon)
+				}
 				parsePlayerInitFrame(player)
 				recordPlayerStartMoney(player, roundNum)
 				recordPlayerInfo(player)
 				initializePlayerInRound(player, currentRoundPurchases)
 			}
 		}
+
+		// 尽早记录出生点和C4；冻结结束时还会再刷新一次，避免首回合事件缺失导致记录为空。
+		recordPlayerSpawns(&gs, roundNum)
+		detectC4Holder(&gs, roundNum)
+		recordC4State(&gs, roundNum, "round_start")
 
 		ilog.InfoLogger.Printf("  已初始化 %d 名玩家", len(Players))
 	})
@@ -868,6 +994,7 @@ func Start(filePath string) {
 
 			recordPlayerSpawns(&gs, currentRound.roundNum)
 			detectC4Holder(&gs, currentRound.roundNum)
+			recordC4State(&gs, currentRound.roundNum, "freeze_end")
 		}
 	})
 
@@ -1006,6 +1133,11 @@ func Start(filePath string) {
 
 	ilog.InfoLogger.Println("\n开始保存购买数据...")
 	for roundKey, roundData := range allPurchaseData {
+		if recordMode == "late_start" {
+			ilog.InfoLogger.Printf("  %s: T方 %d 名玩家装备快照, CT方 %d 名玩家装备快照",
+				roundKey, len(roundData.T), len(roundData.CT))
+			continue
+		}
 		tTotal := 0
 		ctTotal := 0
 		for _, pdata := range roundData.T {
@@ -1022,7 +1154,9 @@ func Start(filePath string) {
 		ilog.ErrorLogger.Printf("保存购买数据失败: %s\n", err.Error())
 	} else {
 		ilog.InfoLogger.Printf("购买数据已保存到: %s/purchases.json (优化版)", outputBaseDir)
-		ilog.InfoLogger.Printf("原始购买数据已保存到: %s/purchases_raw.json", outputBaseDir)
+		if recordMode != "late_start" {
+			ilog.InfoLogger.Printf("原始购买数据已保存到: %s/purchases_raw.json", outputBaseDir)
+		}
 	}
 
 	ilog.InfoLogger.Println("\n开始保存金钱数据...")
@@ -1032,6 +1166,12 @@ func Start(filePath string) {
 	} else {
 		ilog.InfoLogger.Printf("金钱数据已保存到: %s/money.json", outputBaseDir)
 	}
+	err = saveRawMoneyData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存原始金钱数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("原始金钱数据已保存到: %s/money_raw.json", outputBaseDir)
+	}
 
 	ilog.InfoLogger.Println("\n开始保存C4持有者数据...")
 	err = saveC4HolderData()
@@ -1039,6 +1179,45 @@ func Start(filePath string) {
 		ilog.ErrorLogger.Printf("保存C4数据失败: %s\n", err.Error())
 	} else {
 		ilog.InfoLogger.Printf("C4数据已保存到: %s/c4_holders.json", outputBaseDir)
+	}
+	err = saveC4StateData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存C4状态数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("C4完整状态已保存到: %s/c4_states.json", outputBaseDir)
+	}
+
+	ilog.InfoLogger.Println("\n开始保存下包数据...")
+	err = saveBombPlantData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存下包数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("下包数据已保存到: %s/bomb_plants.json", outputBaseDir)
+	}
+
+	ilog.InfoLogger.Println("\n开始保存购买丢弃数据...")
+	err = saveBuyDropData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存购买丢弃数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("购买丢弃数据已保存到: %s/buy_drops.json", outputBaseDir)
+	}
+
+	ilog.InfoLogger.Println("\n开始保存原始物品移除数据...")
+	err = saveItemRemovalData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存物品移除数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("物品移除数据已保存到: %s/item_removals.json (共 %d 条)", outputBaseDir, len(allWeaponDrops))
+	}
+
+	ilog.InfoLogger.Println("\n开始保存已确认的武器转移数据...")
+	err = saveWeaponTransferData()
+	if err != nil {
+		ilog.ErrorLogger.Printf("保存武器转移数据失败: %s\n", err.Error())
+	} else {
+		ilog.InfoLogger.Printf("武器转移数据已保存到: %s/weapon_transfers.json (共 %d 条，其中购买阶段 %d 条)",
+			outputBaseDir, countWeaponTransfers(), len(allBuyDrops))
 	}
 
 	ilog.InfoLogger.Println("\n开始保存玩家信息数据...")
@@ -1134,24 +1313,93 @@ func getMostCommonFreezeDuration() float64 {
 }
 
 func detectC4Holder(gs *dem.GameState, roundNum int) {
-	tPlayers, _ := getTeamPlayers(*gs)
+	if gs == nil || roundNum <= 0 {
+		return
+	}
 
-	for _, player := range tPlayers {
-		if player == nil {
-			continue
-		}
+	var holder *common.Player
+	bomb := (*gs).Bomb()
+	if bomb != nil {
+		holder = bomb.Carrier
+	}
 
-		for _, weapon := range player.Weapons() {
-			if weapon != nil && weapon.Type == common.EqBomb {
-				c4Info := C4HolderInfo{
-					RoundNum:   roundNum,
-					PlayerName: player.Name,
+	// 少数Demo在回合刚开始时Bomb.Carrier还没同步，保留库存扫描作为后备。
+	if holder == nil {
+		tPlayers, _ := getTeamPlayers(*gs)
+		for _, player := range tPlayers {
+			if player == nil {
+				continue
+			}
+			for _, weapon := range player.Weapons() {
+				if weapon != nil && weapon.Type == common.EqBomb {
+					holder = player
+					break
 				}
-				allC4Holders = append(allC4Holders, c4Info)
-				return
+			}
+			if holder != nil {
+				break
 			}
 		}
 	}
+
+	if holder == nil {
+		return
+	}
+	setC4Holder(roundNum, holder)
+}
+
+
+func setC4Holder(roundNum int, holder *common.Player) {
+	if roundNum <= 0 || holder == nil {
+		return
+	}
+	record := C4HolderInfo{RoundNum: roundNum, PlayerName: holder.Name, SteamID: holder.SteamID64}
+	for i := range allC4Holders {
+		if allC4Holders[i].RoundNum == roundNum {
+			allC4Holders[i] = record
+			return
+		}
+	}
+	allC4Holders = append(allC4Holders, record)
+}
+
+func clearC4Holder(roundNum int) {
+	if roundNum <= 0 {
+		return
+	}
+	dst := allC4Holders[:0]
+	for _, item := range allC4Holders {
+		if item.RoundNum != roundNum {
+			dst = append(dst, item)
+		}
+	}
+	allC4Holders = dst
+}
+
+func recordC4State(gs *dem.GameState, roundNum int, capturedAt string) {
+	if gs == nil || roundNum <= 0 {
+		return
+	}
+	record := C4StateInfo{RoundNum: roundNum, State: "unknown", CapturedAt: capturedAt}
+	bomb := (*gs).Bomb()
+	if bomb != nil {
+		pos := bomb.Position()
+		record.Position = fmt.Sprintf("%.1f %.1f %.1f", pos.X, pos.Y, pos.Z)
+		if bomb.Carrier != nil {
+			record.State = "carried"
+			record.PlayerName = bomb.Carrier.Name
+			record.SteamID = bomb.Carrier.SteamID64
+		} else {
+			record.State = "dropped"
+		}
+	}
+	for i := range allC4States {
+		if allC4States[i].RoundNum == roundNum {
+			allC4States[i] = record
+			return
+		}
+	}
+	allC4States = append(allC4States, record)
 }
 
 func recordPlayerInfo(player *common.Player) {
@@ -1188,6 +1436,26 @@ func saveC4HolderData() error {
 	}
 
 	return os.WriteFile(c4File, data, 0644)
+}
+
+func saveC4StateData() error {
+	stateFile := filepath.Join(outputBaseDir, "c4_states.json")
+	data, err := json.MarshalIndent(allC4States, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(stateFile, data, 0644)
+}
+
+func saveBombPlantData() error {
+	plantFile := filepath.Join(outputBaseDir, "bomb_plants.json")
+
+	data, err := json.MarshalIndent(allBombPlants, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(plantFile, data, 0644)
 }
 
 func savePlayersInfo() error {
@@ -1338,6 +1606,13 @@ func recordPlayerSpawns(gs *dem.GameState, roundNum int) {
 		Spawns: spawns,
 	}
 
+	for i := range allRoundsSpawns {
+		if allRoundsSpawns[i].Round == roundNum {
+			allRoundsSpawns[i] = roundSpawn
+			ilog.InfoLogger.Printf("  刷新了 %d 个玩家的出生位置", len(spawns))
+			return
+		}
+	}
 	allRoundsSpawns = append(allRoundsSpawns, roundSpawn)
 
 	ilog.InfoLogger.Printf("  记录了 %d 个玩家的出生位置", len(spawns))

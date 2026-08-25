@@ -41,6 +41,369 @@ type RoundPurchaseData struct {
 
 type AllRoundsPurchaseData map[string]*RoundPurchaseData
 
+type BuyDropRecord struct {
+	Round                 int     `json:"round"`
+	Team                  string  `json:"team"`
+	BuyerName             string  `json:"buyer_name"`
+	BuyerSteamID          uint64  `json:"buyer_steamid"`
+	Item                  string  `json:"item"`
+	Slot                  string  `json:"slot"`
+	DropTick              int     `json:"drop_tick"`
+	DropTimeFromRoundStart float64 `json:"drop_time_from_round_start"`
+	DropTimeAfterFreeze    float64 `json:"drop_time_after_freeze"`
+	ReceiverName          string  `json:"receiver_name,omitempty"`
+	ReceiverSteamID       uint64  `json:"receiver_steamid,omitempty"`
+	PickupTick            int     `json:"pickup_tick,omitempty"`
+	PickupTimeFromRoundStart float64 `json:"pickup_time_from_round_start,omitempty"`
+	PickupTimeAfterFreeze float64 `json:"pickup_time_after_freeze,omitempty"`
+	Detection             string  `json:"detection"`
+	Source                string  `json:"source"`
+	Confidence            string  `json:"confidence"`
+}
+
+type WeaponDropRecord struct {
+	Round                  int     `json:"round"`
+	Team                   string  `json:"team"`
+	PlayerName             string  `json:"player_name"`
+	PlayerSteamID          uint64  `json:"player_steamid"`
+	Item                   string  `json:"item"`
+	Slot                   string  `json:"slot"`
+	DropTick               int     `json:"drop_tick"`
+	DropTimeFromRoundStart float64 `json:"drop_time_from_round_start"`
+	DropTimeAfterFreeze    float64 `json:"drop_time_after_freeze"`
+	InBuyWindow            bool    `json:"in_buy_window"`
+	RecentPurchase         bool    `json:"recent_purchase"`
+	ReceiverName           string  `json:"receiver_name,omitempty"`
+	ReceiverSteamID        uint64  `json:"receiver_steamid,omitempty"`
+	PickupTick             int     `json:"pickup_tick,omitempty"`
+	PickupTimeFromRoundStart float64 `json:"pickup_time_from_round_start,omitempty"`
+	PickupTimeAfterFreeze  float64 `json:"pickup_time_after_freeze,omitempty"`
+	Detection              string  `json:"detection"`
+	buyDropIndex           int
+}
+
+type rawPurchaseKey struct {
+	SteamID uint64
+	Item    string
+}
+
+type rawPurchaseEvent struct {
+	Round             int
+	Team              string
+	BuyerName         string
+	BuyerSteamID      uint64
+	Tick              int
+	TimeFromRoundStart float64
+	TimeAfterFreeze   float64
+	SawBuyerPickup    bool
+}
+
+var allBuyDrops []BuyDropRecord
+var allWeaponDrops []WeaponDropRecord
+var recentRawPurchases map[rawPurchaseKey]rawPurchaseEvent
+var pendingWeaponDrops map[string][]int
+
+func teamNameForPlayer(player *common.Player) string {
+	if player == nil {
+		return "Unknown"
+	}
+	switch player.Team {
+	case common.TeamTerrorists:
+		return "T"
+	case common.TeamCounterTerrorists:
+		return "CT"
+	default:
+		return "Unknown"
+	}
+}
+
+func normalizeEventItemName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	name = strings.TrimPrefix(name, "weapon_")
+	name = strings.TrimPrefix(name, "item_")
+
+	aliases := map[string]string{
+		"kevlar": "vest", "assaultsuit": "vesthelm", "kevlarhelmet": "vesthelm",
+		"defuser": "defuser", "cutters": "defuser",
+		"m4a1_silencer": "m4a1_silencer", "usp_silencer": "usp_silencer",
+		"fiveseven": "fn57", "hkp2000": "hkp2000", "galilar": "galilar",
+	}
+	if normalized, ok := aliases[name]; ok {
+		return normalized
+	}
+
+	weapon := common.NewEquipment(common.MapEquipment(name))
+	if weapon.Type != common.EqUnknown {
+		return getEquipmentName(weapon)
+	}
+	return normalizeWeaponName(name)
+}
+
+func equipmentSlotFromName(item string) string {
+	weapon := common.NewEquipment(common.MapEquipment(item))
+	if weapon.Type != common.EqUnknown {
+		return getEquipmentSlot(weapon.Type)
+	}
+	switch item {
+	case "vest", "vesthelm", "defuser":
+		return "gear"
+	default:
+		return "unknown"
+	}
+}
+
+func rememberRawPurchase(roundNum int, player *common.Player, item string, tick int, timeFromRoundStart, timeAfterFreeze float64) {
+	if player == nil || item == "" {
+		return
+	}
+	recentRawPurchases[rawPurchaseKey{SteamID: player.SteamID64, Item: item}] = rawPurchaseEvent{
+		Round: roundNum, Team: teamNameForPlayer(player), BuyerName: player.Name,
+		BuyerSteamID: player.SteamID64, Tick: tick,
+		TimeFromRoundStart: timeFromRoundStart, TimeAfterFreeze: timeAfterFreeze,
+	}
+}
+
+func markRawPurchasePickup(player *common.Player, item string, tick int) bool {
+	if player == nil || item == "" {
+		return false
+	}
+	key := rawPurchaseKey{SteamID: player.SteamID64, Item: item}
+	purchase, ok := recentRawPurchases[key]
+	if !ok || tick < purchase.Tick || tick-purchase.Tick > 8 {
+		return false
+	}
+	purchase.SawBuyerPickup = true
+	recentRawPurchases[key] = purchase
+	return true
+}
+
+func consumeRecentRawPurchase(player *common.Player, item string, tick int) (rawPurchaseEvent, bool) {
+	if player == nil || item == "" {
+		return rawPurchaseEvent{}, false
+	}
+	key := rawPurchaseKey{SteamID: player.SteamID64, Item: item}
+	purchase, ok := recentRawPurchases[key]
+	if !ok || tick < purchase.Tick || tick-purchase.Tick > 8 {
+		return rawPurchaseEvent{}, false
+	}
+	delete(recentRawPurchases, key)
+	return purchase, true
+}
+
+func appendPurchaseRecord(roundPurchases *RoundPurchaseData, player *common.Player, item string, action ItemAction, eventTime float64) {
+	if roundPurchases == nil || player == nil || item == "" || shouldFilterWeapon(item) {
+		return
+	}
+	var teamMap map[string]*PlayerPurchaseData
+	if player.Team == common.TeamTerrorists {
+		teamMap = roundPurchases.T
+	} else if player.Team == common.TeamCounterTerrorists {
+		teamMap = roundPurchases.CT
+	} else {
+		return
+	}
+	if _, exists := teamMap[player.Name]; !exists {
+		initializePlayerInRound(player, roundPurchases)
+	}
+	teamMap[player.Name].Purchases = append(teamMap[player.Name].Purchases, PurchaseRecord{
+		Time: eventTime, Item: item, Slot: equipmentSlotFromName(item), Action: action,
+	})
+}
+
+func weaponDropPendingKey(team, item string) string {
+	return team + "\x00" + item
+}
+
+func recordRawWeaponDrop(roundNum int, player *common.Player, item string, tick int, timeFromRoundStart, timeAfterFreeze float64, inBuyWindow bool) {
+	if player == nil || item == "" || shouldFilterWeapon(item) || equipmentSlotFromName(item) == "grenade" {
+		return
+	}
+
+	purchase, recentPurchase := consumeRecentRawPurchase(player, item, tick)
+	detection := "item_remove"
+	buyDropIndex := -1
+	if recentPurchase {
+		if purchase.SawBuyerPickup {
+			detection = "purchase_then_drop"
+		} else {
+			detection = "direct_buy_drop_candidate"
+		}
+		allBuyDrops = append(allBuyDrops, BuyDropRecord{
+			Round: roundNum, Team: teamNameForPlayer(player), BuyerName: player.Name,
+			BuyerSteamID: player.SteamID64, Item: item, Slot: equipmentSlotFromName(item),
+			DropTick: tick, DropTimeFromRoundStart: timeFromRoundStart,
+			DropTimeAfterFreeze: timeAfterFreeze, Detection: detection,
+			Source: "item_purchase+item_remove", Confidence: "high",
+		})
+		buyDropIndex = len(allBuyDrops) - 1
+	}
+
+	record := WeaponDropRecord{
+		Round: roundNum, Team: teamNameForPlayer(player), PlayerName: player.Name,
+		PlayerSteamID: player.SteamID64, Item: item, Slot: equipmentSlotFromName(item),
+		DropTick: tick, DropTimeFromRoundStart: timeFromRoundStart,
+		DropTimeAfterFreeze: timeAfterFreeze, InBuyWindow: inBuyWindow,
+		RecentPurchase: recentPurchase, Detection: detection, buyDropIndex: buyDropIndex,
+	}
+	allWeaponDrops = append(allWeaponDrops, record)
+	key := weaponDropPendingKey(record.Team, item)
+	pendingWeaponDrops[key] = append(pendingWeaponDrops[key], len(allWeaponDrops)-1)
+}
+
+func recordRawWeaponPickup(player *common.Player, item string, tick int, timeFromRoundStart, timeAfterFreeze float64) (wasPurchase bool, matchedDrop bool) {
+	if player == nil || item == "" {
+		return false, false
+	}
+	if markRawPurchasePickup(player, item, tick) {
+		return true, false
+	}
+
+	key := weaponDropPendingKey(teamNameForPlayer(player), item)
+	indices := pendingWeaponDrops[key]
+	for pos := len(indices) - 1; pos >= 0; pos-- {
+		index := indices[pos]
+		if index < 0 || index >= len(allWeaponDrops) {
+			continue
+		}
+		record := &allWeaponDrops[index]
+		if record.ReceiverSteamID != 0 || record.PlayerSteamID == player.SteamID64 || tick < record.DropTick {
+			continue
+		}
+		// 超过5秒的同名武器不再自动关联，避免把远处的旧丢枪配给新拾取。
+		if tick-record.DropTick > 640 {
+			break
+		}
+		record.ReceiverName = player.Name
+		record.ReceiverSteamID = player.SteamID64
+		record.PickupTick = tick
+		record.PickupTimeFromRoundStart = timeFromRoundStart
+		record.PickupTimeAfterFreeze = timeAfterFreeze
+		if record.buyDropIndex >= 0 && record.buyDropIndex < len(allBuyDrops) {
+			buyDrop := &allBuyDrops[record.buyDropIndex]
+			buyDrop.ReceiverName = player.Name
+			buyDrop.ReceiverSteamID = player.SteamID64
+			buyDrop.PickupTick = tick
+			buyDrop.PickupTimeFromRoundStart = timeFromRoundStart
+			buyDrop.PickupTimeAfterFreeze = timeAfterFreeze
+		} else if record.InBuyWindow {
+			// HLTV Demo 经常完全没有 item_purchase 事件。此时无法判断这把枪
+			// 是右键直接购买还是先买后手动丢弃，但“购买阶段同队玩家之间的
+			// 同名武器转移”本身是可靠可观察的，单独以中等可信度记录。
+			allBuyDrops = append(allBuyDrops, BuyDropRecord{
+				Round: record.Round, Team: record.Team, BuyerName: record.PlayerName,
+				BuyerSteamID: record.PlayerSteamID, Item: record.Item, Slot: record.Slot,
+				DropTick: record.DropTick, DropTimeFromRoundStart: record.DropTimeFromRoundStart,
+				DropTimeAfterFreeze: record.DropTimeAfterFreeze,
+				ReceiverName: player.Name, ReceiverSteamID: player.SteamID64,
+				PickupTick: tick, PickupTimeFromRoundStart: timeFromRoundStart,
+				PickupTimeAfterFreeze: timeAfterFreeze,
+				Detection: "buy_window_team_transfer",
+				Source: "item_remove+item_pickup", Confidence: "medium",
+			})
+			record.buyDropIndex = len(allBuyDrops) - 1
+		}
+		return false, true
+	}
+
+	// 有些“直接买给队友”的Demo不会给买家产生 item_remove：
+	// item_purchase 后直接由队友 item_pickup。仅在极短时间、同队、买家自己
+	// 从未拾取该武器时才进行回退关联。
+	var candidateKey rawPurchaseKey
+	var candidate rawPurchaseEvent
+	foundCandidate := false
+	for purchaseKey, purchase := range recentRawPurchases {
+		if purchaseKey.Item != item || purchase.BuyerSteamID == player.SteamID64 || purchase.Team != teamNameForPlayer(player) {
+			continue
+		}
+		if purchase.SawBuyerPickup || tick < purchase.Tick || tick-purchase.Tick > 8 {
+			continue
+		}
+		if !foundCandidate || purchase.Tick > candidate.Tick {
+			candidateKey = purchaseKey
+			candidate = purchase
+			foundCandidate = true
+		}
+	}
+	if foundCandidate {
+		buyDrop := BuyDropRecord{
+			Round: candidate.Round, Team: candidate.Team, BuyerName: candidate.BuyerName,
+			BuyerSteamID: candidate.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
+			DropTick: candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
+			DropTimeAfterFreeze: candidate.TimeAfterFreeze,
+			ReceiverName: player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
+			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
+			Detection: "direct_buy_drop_no_item_remove",
+			Source: "item_purchase+item_pickup", Confidence: "high",
+		}
+		allBuyDrops = append(allBuyDrops, buyDrop)
+		allWeaponDrops = append(allWeaponDrops, WeaponDropRecord{
+			Round: candidate.Round, Team: candidate.Team, PlayerName: candidate.BuyerName,
+			PlayerSteamID: candidate.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
+			DropTick: candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
+			DropTimeAfterFreeze: candidate.TimeAfterFreeze, InBuyWindow: true, RecentPurchase: true,
+			ReceiverName: player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
+			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
+			Detection: "direct_buy_drop_no_item_remove", buyDropIndex: len(allBuyDrops) - 1,
+		})
+		delete(recentRawPurchases, candidateKey)
+		return false, true
+	}
+	return false, false
+}
+
+func saveBuyDropData() error {
+	outputFile := filepath.Join(outputBaseDir, "buy_drops.json")
+	data, err := json.MarshalIndent(allBuyDrops, "", "  ")
+	if err != nil {
+		return fmt.Errorf("JSON序列化失败: %w", err)
+	}
+	if err := os.WriteFile(outputFile, data, 0644); err != nil {
+		return fmt.Errorf("写入文件失败: %w", err)
+	}
+	return nil
+}
+
+func saveItemRemovalData() error {
+	outputFile := filepath.Join(outputBaseDir, "item_removals.json")
+	data, err := json.MarshalIndent(allWeaponDrops, "", "  ")
+	if err != nil {
+		return fmt.Errorf("JSON序列化失败: %w", err)
+	}
+	if err := os.WriteFile(outputFile, data, 0644); err != nil {
+		return fmt.Errorf("写入文件失败: %w", err)
+	}
+	return nil
+}
+
+func saveWeaponTransferData() error {
+	transfers := make([]WeaponDropRecord, 0, len(allWeaponDrops))
+	for _, record := range allWeaponDrops {
+		if record.ReceiverSteamID != 0 {
+			transfers = append(transfers, record)
+		}
+	}
+
+	outputFile := filepath.Join(outputBaseDir, "weapon_transfers.json")
+	data, err := json.MarshalIndent(transfers, "", "  ")
+	if err != nil {
+		return fmt.Errorf("JSON序列化失败: %w", err)
+	}
+	if err := os.WriteFile(outputFile, data, 0644); err != nil {
+		return fmt.Errorf("写入文件失败: %w", err)
+	}
+	return nil
+}
+
+func countWeaponTransfers() int {
+	count := 0
+	for _, record := range allWeaponDrops {
+		if record.ReceiverSteamID != 0 {
+			count++
+		}
+	}
+	return count
+}
+
 // 改进的WeaponTracker
 type WeaponTracker struct {
 	seenWeapons    map[int64]bool   // 记录见过的所有武器UniqueID
@@ -71,12 +434,27 @@ func (wt *WeaponTracker) IsNewWeapon(weapon *common.Equipment) bool {
 	return true
 }
 
+func (wt *WeaponTracker) HasSeenWeapon(weapon *common.Equipment) bool {
+	if weapon == nil {
+		return false
+	}
+	return wt.seenWeapons[weapon.UniqueID()]
+}
+
+func (wt *WeaponTracker) RegisterExistingWeapon(weapon *common.Equipment) {
+	if weapon == nil {
+		return
+	}
+	wt.seenWeapons[weapon.UniqueID()] = true
+}
+
 // RegisterDrop 记录武器被丢弃
 func (wt *WeaponTracker) RegisterDrop(weapon *common.Equipment, playerSteamID uint64) {
 	if weapon == nil {
 		return
 	}
 	weaponID := weapon.UniqueID()
+	wt.seenWeapons[weaponID] = true
 	wt.droppedWeapons[weaponID] = playerSteamID
 }
 
@@ -135,6 +513,10 @@ var allMoneyData = &MoneyData{
 	RoundMoney: make(map[string]map[string]map[string]int, 30),
 }
 
+var rawMoneyData = &MoneyData{
+	RoundMoney: make(map[string]map[string]map[string]int, 30),
+}
+
 var equipmentPrices = map[string]int{
 	"ak47": 2700, "m4a1": 3100, "m4a1_silencer": 2900, "awp": 4750,
 	"famas": 2250, "galilar": 2000, "ssg08": 1700, "aug": 3300,
@@ -155,11 +537,19 @@ func recordPlayerStartMoney(player *common.Player, roundNum int) {
 	if player == nil {
 		return
 	}
+	recordPlayerMoney(allMoneyData, player, roundNum)
+	recordPlayerMoney(rawMoneyData, player, roundNum)
+}
+
+func recordPlayerMoney(data *MoneyData, player *common.Player, roundNum int) {
+	if data == nil || player == nil {
+		return
+	}
 
 	roundKey := fmt.Sprintf("round%d", roundNum)
 
-	if allMoneyData.RoundMoney[roundKey] == nil {
-		allMoneyData.RoundMoney[roundKey] = map[string]map[string]int{
+	if data.RoundMoney[roundKey] == nil {
+		data.RoundMoney[roundKey] = map[string]map[string]int{
 			"T":  make(map[string]int, 5),
 			"CT": make(map[string]int, 5),
 		}
@@ -175,7 +565,7 @@ func recordPlayerStartMoney(player *common.Player, roundNum int) {
 		return
 	}
 
-	allMoneyData.RoundMoney[roundKey][teamKey][player.Name] = player.Money()
+	data.RoundMoney[roundKey][teamKey][player.Name] = player.Money()
 }
 
 func adjustMoneyForInitialInventory(roundPurchases *RoundPurchaseData, roundNum int) {
@@ -218,7 +608,7 @@ func adjustMoneyForInitialInventory(roundPurchases *RoundPurchaseData, roundNum 
 func getPurchaseCost(purchases []PurchaseRecord) int {
 	cost := 0
 	for _, record := range purchases {
-		if record.Action == ActionPurchase && !shouldFilterWeapon(record.Item) {
+		if (record.Action == ActionPurchase || record.Action == ActionBuyDrop) && !shouldFilterWeapon(record.Item) {
 			cost += getEquipmentPrice(record.Item)
 		}
 	}
@@ -243,11 +633,21 @@ func calculateInventoryCostWithFilter(inventory []string) int {
 }
 
 func saveMoneyData() error {
-	outputFile := filepath.Join(outputBaseDir, "money.json")
-	os.MkdirAll(outputBaseDir, 0755)
+	return saveMoneyDataFile(filepath.Join(outputBaseDir, "money.json"), allMoneyData)
+}
 
-	roundNums := make([]int, 0, len(allMoneyData.RoundMoney))
-	for key := range allMoneyData.RoundMoney {
+func saveRawMoneyData() error {
+	return saveMoneyDataFile(filepath.Join(outputBaseDir, "money_raw.json"), rawMoneyData)
+}
+
+func saveMoneyDataFile(outputFile string, moneyData *MoneyData) error {
+	os.MkdirAll(outputBaseDir, 0755)
+	if moneyData == nil {
+		return fmt.Errorf("金钱数据为空")
+	}
+
+	roundNums := make([]int, 0, len(moneyData.RoundMoney))
+	for key := range moneyData.RoundMoney {
 		var num int
 		fmt.Sscanf(key, "round%d", &num)
 		roundNums = append(roundNums, num)
@@ -257,7 +657,7 @@ func saveMoneyData() error {
 	orderedData := make(map[string]map[string]map[string]int, len(roundNums))
 	for _, num := range roundNums {
 		key := fmt.Sprintf("round%d", num)
-		orderedData[key] = allMoneyData.RoundMoney[key]
+		orderedData[key] = moneyData.RoundMoney[key]
 	}
 
 	jsonData, err := json.MarshalIndent(orderedData, "", "  ")
