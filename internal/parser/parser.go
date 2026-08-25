@@ -31,6 +31,17 @@ func getAllPlayers(gs dem.GameState) []*common.Player {
 	return append(tPlayers, ctPlayers...)
 }
 
+func getTotalScore(gs dem.GameState) int {
+	total := 0
+	if team := gs.TeamTerrorists(); team != nil {
+		total += team.Score()
+	}
+	if team := gs.TeamCounterTerrorists(); team != nil {
+		total += team.Score()
+	}
+	return total
+}
+
 type TickPlayer struct {
 	tick    int
 	steamid uint64
@@ -348,6 +359,7 @@ func Start(filePath string) {
 		ilog.ErrorLogger.Printf("创建输出目录失败: %s\n", err.Error())
 		return
 	}
+	removeRoundDirectories()
 
 	encoder.SetSaveDir(outputBaseDir)
 	ilog.InfoLogger.Printf("输出目录: %s", outputBaseDir)
@@ -369,7 +381,9 @@ func Start(filePath string) {
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
 	allPlayersInfo = make(map[string]*PlayerInfo)
+	playerInfoFirstRound = make(map[string]int)
 	allChatMessages = make([]ChatMessage, 0)
+	pendingFreezeRecords = make(map[int]pendingFreezeRecord)
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
 	playerLastScopedState = make(map[uint64]bool)
 	recentPickups = make(map[TickPlayer]int)
@@ -378,7 +392,26 @@ func Start(filePath string) {
 	var (
 		roundNum     = 0
 		currentRound *RoundInfo
+		roundDetect  = newRoundDetector()
 	)
+
+	applyRoundDecision := func(decision roundStartDecision) {
+		if decision.ResetMatch {
+			ilog.WarningLogger.Printf("检测到比赛重启，清理此前候选/已确认回合: %s", decision.Reason)
+			resetDetectedMatchData()
+			currentRound = nil
+			roundNum = 0
+			return
+		}
+		if decision.ConfirmRound > 0 {
+			confirmRoundData(decision.ConfirmRound)
+			ilog.InfoLogger.Printf("确认正式回合 round%d", decision.ConfirmRound)
+		}
+		if decision.DiscardRound > 0 {
+			discardRoundData(decision.DiscardRound)
+			ilog.WarningLogger.Printf("丢弃未进入正式计分的候选回合 round%d: %s", decision.DiscardRound, decision.Reason)
+		}
+	}
 
 	// 帧率检测
 	detectActualFrameRate(iParser)
@@ -394,7 +427,7 @@ func Start(filePath string) {
 		gs := iParser.GameState()
 		currentTick := gs.IngameTick()
 
-		if gs.IsWarmupPeriod() || currentRound == nil {
+		if currentRound == nil {
 			return
 		}
 
@@ -462,7 +495,7 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.ItemPickup) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() || e.Player == nil || e.Weapon == nil {
+		if currentRound == nil || e.Player == nil || e.Weapon == nil {
 			return
 		}
 
@@ -499,7 +532,7 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.ItemDrop) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() || e.Player == nil || e.Weapon == nil {
+		if currentRound == nil || e.Player == nil || e.Weapon == nil {
 			return
 		}
 
@@ -677,7 +710,7 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.WeaponFire) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() || e.Shooter == nil {
+		if currentRound == nil || e.Shooter == nil {
 			return
 		}
 
@@ -696,7 +729,7 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.PlayerJump) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() || e.Player == nil {
+		if currentRound == nil || e.Player == nil {
 			return
 		}
 
@@ -736,7 +769,7 @@ func Start(filePath string) {
 		}
 
 		gs := iParser.GameState()
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -757,7 +790,7 @@ func Start(filePath string) {
 		}
 
 		gs := iParser.GameState()
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -796,7 +829,7 @@ func Start(filePath string) {
 
 	iParser.RegisterEventHandler(func(e events.BombPlanted) {
 		gs := iParser.GameState()
-		if gs.IsWarmupPeriod() || currentRound == nil {
+		if currentRound == nil {
 			return
 		}
 
@@ -840,7 +873,7 @@ func Start(filePath string) {
 		}
 
 		gs := iParser.GameState()
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -855,30 +888,25 @@ func Start(filePath string) {
 	})
 
 	// 回合事件
-
-	// RoundStart
-	iParser.RegisterEventHandler(func(e events.RoundStart) {
-		gs := iParser.GameState()
-		currentTick := gs.IngameTick()
-
-		if gs.IsWarmupPeriod() {
-			return
+	startCandidateRound := func(gs dem.GameState, currentTick int, source string) bool {
+		score := getTotalScore(gs)
+		decision := roundDetect.onRoundBoundary(score, currentTick)
+		applyRoundDecision(decision)
+		if !decision.Accept {
+			return false
 		}
 
-		roundNum = gs.TotalRoundsPlayed() + 1
+		roundNum = decision.LogicalRound
 
 		ilog.InfoLogger.Printf("====================================")
-		ilog.InfoLogger.Printf("回合 %d 开始", roundNum)
+		ilog.InfoLogger.Printf("候选回合 %d 开始 [%s] (比分总和: %d)", roundNum, source, score)
 
 		tickRate := iParser.TickRate()
 		dropDelayTicks := int(tickRate * 1.0)
 
-		var recordStartTick int
+		recordStartTick := currentTick
 		if recordMode == "late_start" {
-			recordStartTick = currentTick
 			ilog.InfoLogger.Printf("  录制模式: late_start, 将在冻结结束时精确裁剪到前 %.1f 秒", lateStartOffset)
-		} else {
-			recordStartTick = currentTick
 		}
 
 		currentRound = &RoundInfo{
@@ -912,7 +940,7 @@ func Start(filePath string) {
 				}
 				parsePlayerInitFrame(player)
 				recordPlayerStartMoney(player, roundNum)
-				recordPlayerInfo(player)
+				recordPlayerInfo(player, roundNum)
 				initializePlayerInRound(player, currentRoundPurchases)
 			}
 		}
@@ -923,13 +951,32 @@ func Start(filePath string) {
 		recordC4State(&gs, roundNum, "round_start")
 
 		ilog.InfoLogger.Printf("  已初始化 %d 名玩家", len(Players))
+		return true
+	}
+
+	// RoundStart
+	iParser.RegisterEventHandler(func(e events.RoundStart) {
+		gs := iParser.GameState()
+		currentTick := gs.IngameTick()
+		startCandidateRound(gs, currentTick, "RoundStart")
+	})
+
+	// Some community demos miss the first RoundStart or deliver it after the
+	// GameRules state has already moved on. Freeze-time start is a safe fallback
+	// because invalid warmup / knife candidates are rolled back later.
+	iParser.RegisterEventHandler(func(e events.RoundFreezetimeChanged) {
+		if !e.NewIsFreezetime || currentRound != nil {
+			return
+		}
+		gs := iParser.GameState()
+		startCandidateRound(gs, gs.IngameTick(), "FreezeTimeStart fallback")
 	})
 
 	// RoundFreezetimeEnd
 	iParser.RegisterEventHandler(func(e events.RoundFreezetimeEnd) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -1003,11 +1050,6 @@ func Start(filePath string) {
 		gs := iParser.GameState()
 		currentTick := gs.IngameTick()
 
-		if gs.IsWarmupPeriod() {
-			currentRound = nil
-			return
-		}
-
 		if currentRound == nil {
 			ilog.InfoLogger.Printf("收到 RoundEnd 但 currentRound 为 nil")
 			return
@@ -1020,11 +1062,14 @@ func Start(filePath string) {
 
 			if currentRound.isHalftime {
 				freezeInfo := fmt.Sprintf("HALFTIME:%d", currentRound.roundNum)
-				allRoundsFreezeInfo = append(allRoundsFreezeInfo, freezeInfo)
+				pendingFreezeRecords[currentRound.roundNum] = pendingFreezeRecord{Info: freezeInfo}
 			} else {
 				freezeInfo := fmt.Sprintf("round%d: %.2f秒", currentRound.roundNum, freezeDuration)
-				allRoundsFreezeInfo = append(allRoundsFreezeInfo, freezeInfo)
-				allFreezeDurations = append(allFreezeDurations, freezeDuration)
+				pendingFreezeRecords[currentRound.roundNum] = pendingFreezeRecord{
+					Info:        freezeInfo,
+					Duration:    freezeDuration,
+					HasDuration: true,
+				}
 			}
 		}
 
@@ -1055,14 +1100,13 @@ func Start(filePath string) {
 
 		ilog.InfoLogger.Printf("  已清理按键映射和临时数据")
 
+		roundDetect.onRoundEnd()
 		currentRound = nil
 	})
 
 	// GameHalfEnded 半场结束
 	iParser.RegisterEventHandler(func(e events.GameHalfEnded) {
-		gs := iParser.GameState()
-
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -1075,7 +1119,7 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.ChatMessage) {
 		gs := iParser.GameState()
 
-		if gs.IsWarmupPeriod() {
+		if currentRound == nil {
 			return
 		}
 
@@ -1083,7 +1127,7 @@ func Start(filePath string) {
 			return
 		}
 
-		if currentRound == nil || !currentRound.started {
+		if !currentRound.started {
 			return
 		}
 
@@ -1128,6 +1172,10 @@ func Start(filePath string) {
 
 	err = iParser.ParseToEnd()
 	checkError(err)
+
+	finalState := iParser.GameState()
+	finalDecision := roundDetect.finalize(getTotalScore(finalState))
+	applyRoundDecision(finalDecision)
 
 	saveFreezeTimeInfo()
 
@@ -1367,13 +1415,7 @@ func clearC4Holder(roundNum int) {
 	if roundNum <= 0 {
 		return
 	}
-	dst := allC4Holders[:0]
-	for _, item := range allC4Holders {
-		if item.RoundNum != roundNum {
-			dst = append(dst, item)
-		}
-	}
-	allC4Holders = dst
+	allC4Holders = filterC4Holders(allC4Holders, roundNum)
 }
 
 func recordC4State(gs *dem.GameState, roundNum int, capturedAt string) {
@@ -1402,7 +1444,7 @@ func recordC4State(gs *dem.GameState, roundNum int, capturedAt string) {
 	allC4States = append(allC4States, record)
 }
 
-func recordPlayerInfo(player *common.Player) {
+func recordPlayerInfo(player *common.Player, roundNum int) {
 	if player == nil {
 		return
 	}
@@ -1422,6 +1464,7 @@ func recordPlayerInfo(player *common.Player) {
 		SteamID:       player.SteamID64,
 		CrosshairCode: crosshairCode,
 	}
+	playerInfoFirstRound[playerName] = roundNum
 
 	ilog.InfoLogger.Printf("  [玩家信息] %s - SteamID: %d, 准星: %s",
 		playerName, player.SteamID64, crosshairCode)
