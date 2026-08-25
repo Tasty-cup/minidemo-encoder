@@ -8,6 +8,8 @@ type FrameInitInfo struct {
 
 // replay frame
 type FrameInfo struct {
+	SourceTick        int
+	PersistentButtons int32
 	PlayerButtons     int32
 	PlayerImpulse     int32
 	ActualVelocity    [3]float32

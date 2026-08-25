@@ -123,6 +123,9 @@ func clearTransientRoundState() {
 	for playerName := range playerLastFrame {
 		delete(playerLastFrame, playerName)
 	}
+	for playerName := range playerLastKeyframeTick {
+		delete(playerLastKeyframeTick, playerName)
+	}
 	for playerName := range bufWeaponMap {
 		delete(bufWeaponMap, playerName)
 	}

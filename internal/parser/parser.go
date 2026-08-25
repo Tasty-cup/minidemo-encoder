@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,24 +68,24 @@ type C4HolderInfo struct {
 }
 
 type C4StateInfo struct {
-	RoundNum   int     `json:"round"`
-	State      string  `json:"state"`
-	PlayerName string  `json:"player_name,omitempty"`
-	SteamID    uint64  `json:"steamid,omitempty"`
-	Position   string  `json:"position,omitempty"`
-	CapturedAt string  `json:"captured_at"`
+	RoundNum   int    `json:"round"`
+	State      string `json:"state"`
+	PlayerName string `json:"player_name,omitempty"`
+	SteamID    uint64 `json:"steamid,omitempty"`
+	Position   string `json:"position,omitempty"`
+	CapturedAt string `json:"captured_at"`
 }
 
 type BombPlantInfo struct {
-	Round                    int     `json:"round"`
-	PlayerName               string  `json:"player_name"`
-	Site                     string  `json:"site"`
-	BeginTick                int     `json:"begin_tick"`
-	PlantTick                int     `json:"plant_tick"`
-	BeginTimeFromRoundStart  float64 `json:"begin_time_from_round_start"`
-	PlantTimeFromRoundStart  float64 `json:"plant_time_from_round_start"`
-	BeginTimeAfterFreeze     float64 `json:"begin_time_after_freeze"`
-	PlantTimeAfterFreeze     float64 `json:"plant_time_after_freeze"`
+	Round                   int     `json:"round"`
+	PlayerName              string  `json:"player_name"`
+	Site                    string  `json:"site"`
+	BeginTick               int     `json:"begin_tick"`
+	PlantTick               int     `json:"plant_tick"`
+	BeginTimeFromRoundStart float64 `json:"begin_time_from_round_start"`
+	PlantTimeFromRoundStart float64 `json:"plant_time_from_round_start"`
+	BeginTimeAfterFreeze    float64 `json:"begin_time_after_freeze"`
+	PlantTimeAfterFreeze    float64 `json:"plant_time_after_freeze"`
 }
 
 type ChatMessage struct {
@@ -127,13 +128,13 @@ var (
 	needInterpolation bool    = false
 	targetFrameRate   float64 = 128.0
 
-	allC4Holders    []C4HolderInfo
-	allC4States     []C4StateInfo
-	allBombPlants   []BombPlantInfo
+	allC4Holders     []C4HolderInfo
+	allC4States      []C4StateInfo
+	allBombPlants    []BombPlantInfo
 	pendingBombPlant *BombPlantInfo
-	allChatMessages []ChatMessage
-	allRoundsSpawns []RoundSpawnData
-	allPlayersInfo  map[string]*PlayerInfo
+	allChatMessages  []ChatMessage
+	allRoundsSpawns  []RoundSpawnData
+	allPlayersInfo   map[string]*PlayerInfo
 
 	buttonTickMap map[TickPlayer]int32
 
@@ -141,9 +142,8 @@ var (
 
 	recentPickups map[TickPlayer]int
 
-	purchasedThisTick map[TickPlayer]int64
-	recordMode        string  = "late_start" // late_start full
-	lateStartOffset   float64 = 1.0
+	recordMode      string  = "late_start" // late_start full
+	lateStartOffset float64 = 1.0
 )
 
 func initializePlayerInRound(player *common.Player, roundPurchases *RoundPurchaseData) {
@@ -171,54 +171,175 @@ func initializePlayerInRound(player *common.Player, roundPurchases *RoundPurchas
 	}
 }
 
-// 插帧
-func interpolateFrames(playerName string, sourceRate, targetRate, tickrate float64) {
+// 根据相邻 Demo 帧的真实 tick 间隔补齐回放帧。
+func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate float64) {
 	frames := encoder.PlayerFramesMap[playerName]
 	if len(frames) < 2 {
 		return
 	}
 
-	ratio := targetRate / sourceRate
-	if ratio <= 1.0 {
-		return
+	applyExactButtons := func(frame encoder.FrameInfo) encoder.FrameInfo {
+		if eventButtons, ok := buttonTickMap[TickPlayer{frame.SourceTick, steamID}]; ok {
+			frame.PlayerButtons |= eventButtons
+		}
+		return frame
 	}
 
-	lastFrame := frames[len(frames)-1]
-	prevFrame := frames[len(frames)-2]
-	numInterp := int(ratio) - 1
+	interpolated := make([]encoder.FrameInfo, 0, len(frames))
+	interpolated = append(interpolated, applyExactButtons(frames[0]))
 
-	for i := 1; i <= numInterp; i++ {
-		t := float32(i) / float32(numInterp+1)
-
-		interpFrame := encoder.FrameInfo{
-			ActualVelocity: [3]float32{
-				lerp(prevFrame.ActualVelocity[0], lastFrame.ActualVelocity[0], t),
-				lerp(prevFrame.ActualVelocity[1], lastFrame.ActualVelocity[1], t),
-				lerp(prevFrame.ActualVelocity[2], lastFrame.ActualVelocity[2], t),
-			},
-			PredictedVelocity: [3]float32{
-				lerp(prevFrame.PredictedVelocity[0], lastFrame.PredictedVelocity[0], t),
-				lerp(prevFrame.PredictedVelocity[1], lastFrame.PredictedVelocity[1], t),
-				lerp(prevFrame.PredictedVelocity[2], lastFrame.PredictedVelocity[2], t),
-			},
-			PredictedAngles: [2]float32{
-				lerpAngle(prevFrame.PredictedAngles[0], lastFrame.PredictedAngles[0], t),
-				lerpAngle(prevFrame.PredictedAngles[1], lastFrame.PredictedAngles[1], t),
-			},
-			Origin: [3]float32{
-				lerp(prevFrame.Origin[0], lastFrame.Origin[0], t),
-				lerp(prevFrame.Origin[1], lastFrame.Origin[1], t),
-				lerp(prevFrame.Origin[2], lastFrame.Origin[2], t),
-			},
-			PlayerButtons:    prevFrame.PlayerButtons,
-			CSWeaponID:       int32(CSWeapon_NONE),
-			AdditionalFields: 0,
+	for i := 0; i < len(frames)-1; i++ {
+		prevFrame := frames[i]
+		nextFrame := frames[i+1]
+		tickGap := nextFrame.SourceTick - prevFrame.SourceTick
+		if tickGap <= 0 {
+			interpolated = append(interpolated, nextFrame)
+			continue
 		}
 
-		frames = append(frames[:len(frames)-1], interpFrame, lastFrame)
+		steps := int(math.Round(float64(tickGap) * targetRate / tickrate))
+		if steps < 1 {
+			steps = 1
+		}
+
+		persistentButtons := prevFrame.PersistentButtons
+		for step := 1; step < steps; step++ {
+			t := float32(step) / float32(steps)
+			actualVelocity := [3]float32{
+				lerp(prevFrame.ActualVelocity[0], nextFrame.ActualVelocity[0], t),
+				lerp(prevFrame.ActualVelocity[1], nextFrame.ActualVelocity[1], t),
+				lerp(prevFrame.ActualVelocity[2], nextFrame.ActualVelocity[2], t),
+			}
+			predictedVelocity := [3]float32{
+				lerp(prevFrame.PredictedVelocity[0], nextFrame.PredictedVelocity[0], t),
+				lerp(prevFrame.PredictedVelocity[1], nextFrame.PredictedVelocity[1], t),
+				lerp(prevFrame.PredictedVelocity[2], nextFrame.PredictedVelocity[2], t),
+			}
+			pitch := lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t)
+			yaw := lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t)
+			origin := [3]float32{
+				lerp(prevFrame.Origin[0], nextFrame.Origin[0], t),
+				lerp(prevFrame.Origin[1], nextFrame.Origin[1], t),
+				lerp(prevFrame.Origin[2], nextFrame.Origin[2], t),
+			}
+			sourcePosition := float64(prevFrame.SourceTick) + float64(tickGap)*float64(t)
+			sourceTick := int(math.Round(sourcePosition))
+			var eventButtons int32
+			if math.Abs(sourcePosition-float64(sourceTick)) < 0.000001 {
+				if exactButtons, ok := buttonTickMap[TickPlayer{sourceTick, steamID}]; ok {
+					eventButtons = exactButtons
+				}
+			}
+			if persistentButtons&IN_USE == 0 && nextFrame.PersistentButtons&IN_USE != 0 && eventButtons&IN_USE != 0 {
+				persistentButtons |= IN_USE
+			}
+			buttons := persistentButtons | eventButtons
+			interpFrame := encoder.FrameInfo{
+				SourceTick:        sourceTick,
+				PersistentButtons: persistentButtons,
+				ActualVelocity:    actualVelocity,
+				PredictedVelocity: predictedVelocity,
+				PredictedAngles: [2]float32{
+					pitch,
+					yaw,
+				},
+				Origin:           origin,
+				PlayerButtons:    buttons,
+				PlayerSubtype:    prevFrame.PlayerSubtype,
+				CSWeaponID:       int32(CSWeapon_NONE),
+				AdditionalFields: 0,
+			}
+			interpolated = append(interpolated, interpFrame)
+		}
+
+		interpolated = append(interpolated, applyExactButtons(nextFrame))
 	}
 
-	encoder.PlayerFramesMap[playerName] = frames
+	encoder.PlayerFramesMap[playerName] = interpolated
+}
+
+func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickrate float64) bool {
+	frames := encoder.PlayerFramesMap[playerName]
+	if len(frames) == 0 {
+		return false
+	}
+
+	first := sort.Search(len(frames), func(i int) bool {
+		return frames[i].SourceTick >= startTick
+	})
+	if first >= len(frames) {
+		return false
+	}
+	if first == 0 || frames[first].SourceTick == startTick {
+		encoder.PlayerFramesMap[playerName] = frames[first:]
+		return true
+	}
+
+	prevFrame := frames[first-1]
+	nextFrame := frames[first]
+	tickGap := nextFrame.SourceTick - prevFrame.SourceTick
+	if tickGap <= 0 {
+		encoder.PlayerFramesMap[playerName] = frames[first:]
+		return true
+	}
+
+	t := float32(startTick-prevFrame.SourceTick) / float32(tickGap)
+	origin := [3]float32{
+		lerp(prevFrame.Origin[0], nextFrame.Origin[0], t),
+		lerp(prevFrame.Origin[1], nextFrame.Origin[1], t),
+		lerp(prevFrame.Origin[2], nextFrame.Origin[2], t),
+	}
+	actualVelocity := [3]float32{
+		lerp(prevFrame.ActualVelocity[0], nextFrame.ActualVelocity[0], t),
+		lerp(prevFrame.ActualVelocity[1], nextFrame.ActualVelocity[1], t),
+		lerp(prevFrame.ActualVelocity[2], nextFrame.ActualVelocity[2], t),
+	}
+	predictedVelocity := [3]float32{
+		lerp(prevFrame.PredictedVelocity[0], nextFrame.PredictedVelocity[0], t),
+		lerp(prevFrame.PredictedVelocity[1], nextFrame.PredictedVelocity[1], t),
+		lerp(prevFrame.PredictedVelocity[2], nextFrame.PredictedVelocity[2], t),
+	}
+	pitch := lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t)
+	yaw := lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t)
+	persistentButtons := prevFrame.PersistentButtons
+	var eventButtons int32
+	if exactButtons, ok := buttonTickMap[TickPlayer{startTick, steamID}]; ok {
+		eventButtons = exactButtons
+	}
+	if persistentButtons&IN_USE == 0 && nextFrame.PersistentButtons&IN_USE != 0 && eventButtons&IN_USE != 0 {
+		persistentButtons |= IN_USE
+	}
+	buttons := persistentButtons | eventButtons
+
+	activeWeapon := int32(CSWeapon_NONE)
+	for i := first - 1; i >= 0; i-- {
+		if frames[i].CSWeaponID != int32(CSWeapon_NONE) {
+			activeWeapon = frames[i].CSWeaponID
+			break
+		}
+	}
+
+	boundary := encoder.FrameInfo{
+		SourceTick:        startTick,
+		PersistentButtons: persistentButtons,
+		ActualVelocity:    actualVelocity,
+		PredictedVelocity: predictedVelocity,
+		PredictedAngles: [2]float32{
+			pitch,
+			yaw,
+		},
+		Origin:           origin,
+		PlayerButtons:    buttons,
+		PlayerSubtype:    prevFrame.PlayerSubtype,
+		CSWeaponID:       activeWeapon,
+		AdditionalFields: 0,
+	}
+
+	trimmed := make([]encoder.FrameInfo, 0, len(frames)-first+1)
+	trimmed = append(trimmed, boundary)
+	trimmed = append(trimmed, frames[first:]...)
+	encoder.PlayerFramesMap[playerName] = trimmed
+	return true
 }
 
 // 帧率检测
@@ -387,7 +508,6 @@ func Start(filePath string) {
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
 	playerLastScopedState = make(map[uint64]bool)
 	recentPickups = make(map[TickPlayer]int)
-	purchasedThisTick = make(map[TickPlayer]int64)
 
 	var (
 		roundNum     = 0
@@ -459,7 +579,6 @@ func Start(filePath string) {
 
 				if val, ok := buttonTickMap[TickPlayer{currentTick, steamID}]; ok {
 					addonButton = val
-					delete(buttonTickMap, TickPlayer{currentTick, steamID})
 				}
 
 				activeWeapon := player.ActiveWeapon()
@@ -473,18 +592,7 @@ func Start(filePath string) {
 					playerLastScopedState[steamID] = currentScoped
 				}
 
-				if player.IsDefusing {
-					addonButton |= IN_USE
-				}
-				if player.IsPlanting {
-					addonButton |= IN_USE
-				}
-
-				parsePlayerFrame(player, addonButton, iParser.TickRate(), currentRound.inFreezeTime)
-
-				if needInterpolation && len(encoder.PlayerFramesMap[player.Name]) >= 2 {
-					interpolateFrames(player.Name, detectedFrameRate, targetFrameRate, iParser.TickRate())
-				}
+				parsePlayerFrame(player, addonButton, currentTick, iParser.TickRate(), currentRound.inFreezeTime)
 			}()
 		}
 	})
@@ -537,7 +645,6 @@ func Start(filePath string) {
 		}
 
 		currentTick := gs.IngameTick()
-
 		weaponType := e.Weapon.Type
 		steamID := e.Player.SteamID64
 
@@ -938,7 +1045,7 @@ func Start(filePath string) {
 				for _, weapon := range player.Weapons() {
 					weaponTracker.RegisterExistingWeapon(weapon)
 				}
-				parsePlayerInitFrame(player)
+				parsePlayerInitFrame(player, currentTick)
 				recordPlayerStartMoney(player, roundNum)
 				recordPlayerInfo(player, roundNum)
 				initializePlayerInRound(player, currentRoundPurchases)
@@ -1002,9 +1109,7 @@ func Start(filePath string) {
 					}
 
 					// 裁剪帧数据
-					frames := encoder.PlayerFramesMap[player.Name]
-					if len(frames) > offsetTicks {
-						encoder.PlayerFramesMap[player.Name] = frames[len(frames)-offsetTicks:]
+					if trimFramesFromTick(player.Name, player.SteamID64, actualStartTick, iParser.TickRate()) {
 						trimmedCount++
 					}
 
@@ -1087,6 +1192,7 @@ func Start(filePath string) {
 				if frameCount == 0 {
 					continue
 				}
+				interpolateFrames(player.Name, player.SteamID64, targetFrameRate, iParser.TickRate())
 				saveToRecFile(player, int32(currentRound.roundNum))
 				savedCount++
 			}
@@ -1096,7 +1202,6 @@ func Start(filePath string) {
 
 		buttonTickMap = make(map[TickPlayer]int32, 1000)
 		recentPickups = make(map[TickPlayer]int)
-		purchasedThisTick = make(map[TickPlayer]int64)
 
 		ilog.InfoLogger.Printf("  已清理按键映射和临时数据")
 
@@ -1395,7 +1500,6 @@ func detectC4Holder(gs *dem.GameState, roundNum int) {
 	}
 	setC4Holder(roundNum, holder)
 }
-
 
 func setC4Holder(roundNum int, holder *common.Player) {
 	if roundNum <= 0 || holder == nil {

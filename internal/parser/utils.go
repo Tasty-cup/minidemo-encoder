@@ -18,9 +18,11 @@ type PlayerLastFrame struct {
 	Position  [3]float32
 	Velocity  [3]float32
 	ViewAngle float64
+	Tick      int
 }
 
 var playerLastFrame map[string]*PlayerLastFrame = make(map[string]*PlayerLastFrame)
+var playerLastKeyframeTick map[string]int = make(map[string]int)
 
 func checkError(err error) {
 	if err != nil {
@@ -29,7 +31,7 @@ func checkError(err error) {
 	}
 }
 
-func parsePlayerInitFrame(player *common.Player) {
+func parsePlayerInitFrame(player *common.Player, currentTick int) {
 	if player == nil {
 		return
 	}
@@ -55,6 +57,7 @@ func parsePlayerInitFrame(player *common.Player) {
 	encoder.InitPlayer(iFrameInit)
 	delete(bufWeaponMap, player.Name)
 	delete(encoder.PlayerFramesMap, player.Name)
+	delete(playerLastKeyframeTick, player.Name)
 
 	playerLastZ[player.Name] = float32(pos.Z)
 
@@ -63,6 +66,7 @@ func parsePlayerInitFrame(player *common.Player) {
 		Position:  [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)},
 		Velocity:  [3]float32{float32(vel.X), float32(vel.Y), float32(vel.Z)},
 		ViewAngle: float64(player.ViewDirectionY()),
+		Tick:      currentTick,
 	}
 
 	teamName := "T"
@@ -117,19 +121,21 @@ func worldVelocityToMoveInput(worldVelX, worldVelY, viewAngleY float64) (moveFor
 	return moveForward, moveRight
 }
 
-func shouldSetKeyframe(playerName string, currentIdx int, tickrate float64, fullsnap bool,
+func shouldSetKeyframe(playerName string, currentTick, lastTick int, tickrate float64, fullsnap bool,
 	currentPos, lastPos [3]float32, currentVel, lastVel [3]float32) bool {
 
 	if fullsnap {
 		return true
 	}
 
-	if currentIdx > 0 && currentIdx%128 == 0 {
+	lastKeyframeTick, hasKeyframe := playerLastKeyframeTick[playerName]
+	if !hasKeyframe || currentTick-lastKeyframeTick >= int(math.Round(tickrate)) {
 		return true
 	}
 
-	if currentIdx > 0 {
-		dt := 1.0 / tickrate
+	tickGap := currentTick - lastTick
+	if tickGap > 0 {
+		dt := float64(tickGap) / tickrate
 		predictX := lastPos[0] + lastVel[0]*float32(dt)
 		predictY := lastPos[1] + lastVel[1]*float32(dt)
 
@@ -153,7 +159,7 @@ func shouldSetKeyframe(playerName string, currentIdx int, tickrate float64, full
 	return false
 }
 
-func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64, fullsnap bool) {
+func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int, tickrate float64, fullsnap bool) {
 	if player == nil {
 		return
 	}
@@ -170,16 +176,19 @@ func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64
 
 	iFrameInfo := new(encoder.FrameInfo)
 	playerName := player.Name
+	iFrameInfo.SourceTick = currentTick
 
 	vel := player.Velocity()
 	pos := player.Position()
 	viewAngleY := player.ViewDirectionY()
 	viewAngleX := player.ViewDirectionX()
 
-	// ActualVelocity: 实际速度
+	lastFrame, hasLastFrame := playerLastFrame[playerName]
+	currentPos := [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)}
+	currentVel := [3]float32{float32(vel.X), float32(vel.Y), float32(vel.Z)}
+
 	iFrameInfo.ActualVelocity[0] = float32(vel.X)
 	iFrameInfo.ActualVelocity[1] = float32(vel.Y)
-
 	lastZ, hasLastZ := playerLastZ[playerName]
 	if hasLastZ {
 		deltaZ := float32(pos.Z) - lastZ
@@ -188,6 +197,7 @@ func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64
 		iFrameInfo.ActualVelocity[2] = float32(vel.Z)
 	}
 	playerLastZ[playerName] = float32(pos.Z)
+	currentVel[2] = iFrameInfo.ActualVelocity[2]
 
 	// PredictedVelocity: 输入向量
 	moveForward, moveRight := worldVelocityToMoveInput(
@@ -212,7 +222,8 @@ func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64
 	iFrameInfo.PlayerImpulse = 0
 	iFrameInfo.PlayerSeed = 0
 	iFrameInfo.PlayerSubtype = 0
-	iFrameInfo.PlayerButtons = ButtonConvert(player, addonButton)
+	iFrameInfo.PersistentButtons = PersistentButtonConvert(player)
+	iFrameInfo.PlayerButtons = iFrameInfo.PersistentButtons | addonButton
 
 	// 武器编码
 	var currWeaponID int32 = 0
@@ -231,22 +242,16 @@ func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64
 		bufWeaponMap[playerName] = currWeaponID
 	}
 
-	// 关键帧
-	currentIdx := len(encoder.PlayerFramesMap[playerName])
-
 	var lastPos [3]float32
 	var lastVel [3]float32
-
-	lastFrame, hasLastFrame := playerLastFrame[playerName]
+	lastTick := currentTick
 	if hasLastFrame {
 		lastPos = lastFrame.Position
 		lastVel = lastFrame.Velocity
+		lastTick = lastFrame.Tick
 	}
 
-	currentPos := [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)}
-	currentVel := [3]float32{float32(vel.X), float32(vel.Y), float32(vel.Z)}
-
-	if shouldSetKeyframe(playerName, currentIdx, tickrate, fullsnap, currentPos, lastPos, currentVel, lastVel) {
+	if shouldSetKeyframe(playerName, currentTick, lastTick, tickrate, fullsnap, currentPos, lastPos, currentVel, lastVel) {
 		iFrameInfo.AdditionalFields |= encoder.FIELDS_ORIGIN
 		iFrameInfo.AtOrigin[0] = float32(pos.X)
 		iFrameInfo.AtOrigin[1] = float32(pos.Y)
@@ -256,12 +261,14 @@ func parsePlayerFrame(player *common.Player, addonButton int32, tickrate float64
 		iFrameInfo.AtVelocity[0] = float32(vel.X)
 		iFrameInfo.AtVelocity[1] = float32(vel.Y)
 		iFrameInfo.AtVelocity[2] = iFrameInfo.ActualVelocity[2]
+		playerLastKeyframeTick[playerName] = currentTick
 	}
 
 	playerLastFrame[playerName] = &PlayerLastFrame{
 		Position:  currentPos,
 		Velocity:  currentVel,
 		ViewAngle: float64(viewAngleY),
+		Tick:      currentTick,
 	}
 
 	encoder.PlayerFramesMap[playerName] = append(encoder.PlayerFramesMap[playerName], *iFrameInfo)

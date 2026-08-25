@@ -34,8 +34,8 @@ const (
 	IN_DROP            = (1 << 26) /**< 武器丢弃按钮 */
 )
 
-func ButtonConvert(player *common.Player, addonButton int32) int32 {
-	var button int32 = addonButton
+func PersistentButtonConvert(player *common.Player) int32 {
+	var button int32
 	if player.Flags().DuckingKeyPressed() {
 		button |= IN_DUCK
 	}
@@ -45,7 +45,14 @@ func ButtonConvert(player *common.Player, addonButton int32) int32 {
 	if player.IsReloading {
 		button |= IN_RELOAD
 	}
+	if player.IsDefusing || player.IsPlanting {
+		button |= IN_USE
+	}
 	return button
+}
+
+func ButtonConvert(player *common.Player, addonButton int32) int32 {
+	return PersistentButtonConvert(player) | addonButton
 }
 
 func EncodeDropButtonWithSlot(slot int) int32 {
