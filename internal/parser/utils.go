@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"math"
 
 	encoder "github.com/hx-w/minidemo-encoder/internal/encoder"
@@ -31,14 +32,15 @@ func checkError(err error) {
 	}
 }
 
-func parsePlayerInitFrame(player *common.Player, currentTick int) {
+func parsePlayerInitFrame(player *common.Player, currentTick int) (parseErr error) {
 	if player == nil {
-		return
+		return nil
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
 			ilog.WarningLogger.Printf("解析玩家初始帧失败 (%s): %v", player.Name, r)
+			parseErr = fmt.Errorf("initialize player %q at tick %d: %v", player.Name, currentTick, r)
 		}
 	}()
 
@@ -75,6 +77,7 @@ func parsePlayerInitFrame(player *common.Player, currentTick int) {
 	}
 	ilog.InfoLogger.Printf("  初始化玩家: %s (%s) at (%.1f, %.1f, %.1f)",
 		player.Name, teamName, pos.X, pos.Y, pos.Z)
+	return nil
 }
 
 func normalizeDegree(degree float64) float64 {
@@ -159,29 +162,39 @@ func shouldSetKeyframe(playerName string, currentTick, lastTick int, tickrate fl
 	return false
 }
 
-func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int, tickrate float64, fullsnap bool) {
+func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int, tickrate float64, fullsnap bool) (parseErr error) {
 	if player == nil {
-		return
+		return nil
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			return
+			parseErr = fmt.Errorf("parse player %q tick %d: %v", player.Name, currentTick, r)
 		}
 	}()
 
 	if !player.IsAlive() {
-		return
+		return nil
 	}
 
 	iFrameInfo := new(encoder.FrameInfo)
 	playerName := player.Name
 	iFrameInfo.SourceTick = currentTick
+	iFrameInfo.SourcePosition = float64(currentTick)
 
 	vel := player.Velocity()
 	pos := player.Position()
 	viewAngleY := player.ViewDirectionY()
 	viewAngleX := player.ViewDirectionX()
+	if !encoder.HasPlayerHeader(playerName) {
+		// Late joins and recovery from missing RoundStart must still produce
+		// a complete REC header before any frame is serialized.
+		encoder.InitPlayer(encoder.FrameInitInfo{
+			PlayerName: playerName,
+			Position:   [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)},
+			Angles:     [2]float32{viewAngleY, viewAngleX},
+		})
+	}
 
 	lastFrame, hasLastFrame := playerLastFrame[playerName]
 	currentPos := [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)}
@@ -190,9 +203,9 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	iFrameInfo.ActualVelocity[0] = float32(vel.X)
 	iFrameInfo.ActualVelocity[1] = float32(vel.Y)
 	lastZ, hasLastZ := playerLastZ[playerName]
-	if hasLastZ {
+	if hasLastZ && hasLastFrame && currentTick > lastFrame.Tick && tickrate > 0 {
 		deltaZ := float32(pos.Z) - lastZ
-		iFrameInfo.ActualVelocity[2] = deltaZ * float32(tickrate)
+		iFrameInfo.ActualVelocity[2] = deltaZ * float32(tickrate) / float32(currentTick-lastFrame.Tick)
 	} else {
 		iFrameInfo.ActualVelocity[2] = float32(vel.Z)
 	}
@@ -272,19 +285,22 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	}
 
 	encoder.PlayerFramesMap[playerName] = append(encoder.PlayerFramesMap[playerName], *iFrameInfo)
+	return nil
 }
 
-func saveToRecFile(player *common.Player, roundNum int32) {
+func saveToRecFile(player *common.Player, roundNum int32) error {
 	if player == nil {
-		return
+		return nil
 	}
 
-	teamSuffix := "t"
+	// bot_replay.sp builds round paths with uppercase "T" / "CT".
+	// Windows hides casing errors, but Linux SourceMod servers do not.
+	teamSuffix := "T"
 	if player.Team == common.TeamCounterTerrorists {
-		teamSuffix = "ct"
+		teamSuffix = "CT"
 	}
 
-	encoder.WriteToRecFile(player.Name, roundNum, teamSuffix)
+	return encoder.WriteToRecFile(player.Name, roundNum, teamSuffix)
 }
 
 func lerp(a, b, t float32) float32 {

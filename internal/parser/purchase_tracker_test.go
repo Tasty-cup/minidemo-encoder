@@ -11,6 +11,13 @@ func resetRawDropTestState() {
 	allWeaponDrops = make([]WeaponDropRecord, 0)
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
+	purchaseObservation = make(map[uint64]purchaseObservationState)
+	moneySpendEvidenceByPlayer = make(map[uint64][]moneySpendEvidence)
+	recentInferredPurchases = make(map[rawPurchaseKey]inferredPurchaseEvidence)
+	pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
+	currentRoundPurchases = &RoundPurchaseData{
+		T: make(map[string]*PlayerPurchaseData), CT: make(map[string]*PlayerPurchaseData),
+	}
 }
 
 func TestRawEventsDetectDirectBuyDropAndReceiver(t *testing.T) {
@@ -28,7 +35,7 @@ func TestRawEventsDetectDirectBuyDropAndReceiver(t *testing.T) {
 		t.Fatalf("unexpected detection: %q", allBuyDrops[0].Detection)
 	}
 
-	wasPurchase, matchedDrop := recordRawWeaponPickup(receiver, "ak47", 110, 5.07, -9.93)
+	wasPurchase, matchedDrop := recordRawWeaponPickup(receiver, "ak47", 1, 110, 5.07, -9.93)
 	if wasPurchase || !matchedDrop {
 		t.Fatalf("expected receiver pickup to match the pending drop, purchase=%v matched=%v", wasPurchase, matchedDrop)
 	}
@@ -47,11 +54,11 @@ func TestRawEventsDistinguishPurchaseThenManualDrop(t *testing.T) {
 	}
 	recordRawWeaponDrop(2, buyer, "m4a1", 202, 6.0, -9.0, true)
 
-	if len(allBuyDrops) != 1 {
-		t.Fatalf("expected one buy-drop, got %d", len(allBuyDrops))
+	if len(allBuyDrops) != 0 {
+		t.Fatalf("manual drop of an owned purchase must not count as buy-drop: %+v", allBuyDrops)
 	}
-	if allBuyDrops[0].Detection != "purchase_then_drop" {
-		t.Fatalf("expected purchase_then_drop, got %q", allBuyDrops[0].Detection)
+	if len(allWeaponDrops) != 1 || allWeaponDrops[0].Detection != "purchase_then_drop" {
+		t.Fatalf("expected ordinary purchase_then_drop evidence, got %+v", allWeaponDrops)
 	}
 }
 
@@ -61,7 +68,7 @@ func TestRawEventsDetectDirectBuyDropWithoutItemRemove(t *testing.T) {
 	receiver := &common.Player{SteamID64: 2502, Name: "receiver", Team: common.TeamTerrorists}
 
 	rememberRawPurchase(4, buyer, "ak47", 400, 4.0, -11.0)
-	wasPurchase, matchedDrop := recordRawWeaponPickup(receiver, "ak47", 403, 4.02, -10.98)
+	wasPurchase, matchedDrop := recordRawWeaponPickup(receiver, "ak47", 4, 403, 4.02, -10.98)
 
 	if wasPurchase || !matchedDrop {
 		t.Fatalf("expected teammate pickup to infer donated purchase, purchase=%v matched=%v", wasPurchase, matchedDrop)
@@ -94,12 +101,96 @@ func TestRawEventsDoNotClassifyOrdinaryDropAsBuyDrop(t *testing.T) {
 	}
 }
 
+func TestMoneyEvidenceDetectsRightClickBuyDrop(t *testing.T) {
+	resetRawDropTestState()
+	buyer := &common.Player{SteamID64: 4001, Name: "buyer", Team: common.TeamTerrorists}
+	receiver := &common.Player{SteamID64: 4002, Name: "receiver", Team: common.TeamTerrorists}
+	currentRoundPurchases.T[buyer.Name] = &PlayerPurchaseData{InitialInventory: []string{}, Purchases: []PurchaseRecord{}}
+
+	moneySpendEvidenceByPlayer[buyer.SteamID64] = []moneySpendEvidence{{
+		Round: 5, Team: "T", BuyerName: buyer.Name, BuyerSteamID: buyer.SteamID64,
+		Tick: 500, TimeFromRoundStart: 3.5, TimeAfterFreeze: -11.5, Amount: 2700,
+	}}
+
+	recordRawWeaponDrop(5, buyer, "ak47", 503, 3.52, -11.48, true)
+	if len(allBuyDrops) != 1 || allBuyDrops[0].Detection != "right_click_buy_drop" {
+		t.Fatalf("expected money-backed right-click buy-drop, got %+v", allBuyDrops)
+	}
+	if allBuyDrops[0].PurchaseTick != 500 || allBuyDrops[0].MoneySpent != 2700 {
+		t.Fatalf("purchase timing/money not preserved: %+v", allBuyDrops[0])
+	}
+	if len(currentRoundPurchases.T[buyer.Name].Purchases) != 1 || currentRoundPurchases.T[buyer.Name].Purchases[0].Action != ActionBuyDrop {
+		t.Fatalf("expected one buy_dropped purchase action, got %+v", currentRoundPurchases.T[buyer.Name].Purchases)
+	}
+
+	_, matched := recordRawWeaponPickup(receiver, "ak47", 5, 510, 3.58, -11.42)
+	if !matched || allBuyDrops[0].ReceiverSteamID != receiver.SteamID64 {
+		t.Fatal("right-click receiver was not linked")
+	}
+}
+
+func TestMoneyEvidenceDoesNotRelabelOwnedPurchaseManualDrop(t *testing.T) {
+	resetRawDropTestState()
+	buyer := &common.Player{SteamID64: 5001, Name: "buyer", Team: common.TeamCounterTerrorists}
+	receiver := &common.Player{SteamID64: 5002, Name: "receiver", Team: common.TeamCounterTerrorists}
+	currentRoundPurchases.CT[buyer.Name] = &PlayerPurchaseData{
+		InitialInventory: []string{},
+		Purchases:        []PurchaseRecord{{Time: 2.0, Item: "m4a1", Slot: "rifle", Action: ActionPurchase}},
+	}
+	recentInferredPurchases[rawPurchaseKey{SteamID: buyer.SteamID64, Item: "m4a1"}] = inferredPurchaseEvidence{
+		Round: 6, Team: "CT", BuyerName: buyer.Name, BuyerSteamID: buyer.SteamID64,
+		Item: "m4a1", Tick: 600, TimeFromRoundStart: 2.0, TimeAfterFreeze: -13.0, Amount: 3100,
+	}
+
+	recordRawWeaponDrop(6, buyer, "m4a1", 900, 4.3, -10.7, true)
+	if len(allBuyDrops) != 0 {
+		t.Fatalf("manual drop must not be classified before a receiver is known: %+v", allBuyDrops)
+	}
+	_, matched := recordRawWeaponPickup(receiver, "m4a1", 6, 910, 4.38, -10.62)
+	if !matched || len(allBuyDrops) != 0 {
+		t.Fatalf("already owned and purchased weapon must remain an ordinary transfer, got %+v", allBuyDrops)
+	}
+}
+
+func TestBuyWindowTransferWithoutMoneyIsNotBuyDrop(t *testing.T) {
+	resetRawDropTestState()
+	owner := &common.Player{SteamID64: 6001, Name: "owner", Team: common.TeamTerrorists}
+	receiver := &common.Player{SteamID64: 6002, Name: "receiver", Team: common.TeamTerrorists}
+
+	recordRawWeaponDrop(7, owner, "awp", 700, 5.0, -10.0, true)
+	_, matched := recordRawWeaponPickup(receiver, "awp", 7, 710, 5.08, -9.92)
+	if !matched {
+		t.Fatal("expected ordinary weapon transfer to be linked")
+	}
+	if len(allBuyDrops) != 0 {
+		t.Fatalf("transfer without purchase money was falsely classified: %+v", allBuyDrops)
+	}
+}
+
+func TestPurchasePricesMatch2023CSGO(t *testing.T) {
+	if got := getEquipmentPrice("famas"); got != 2050 {
+		t.Fatalf("FAMAS price: expected 2050, got %d", got)
+	}
+	if got := getEquipmentPrice("galilar"); got != 1800 {
+		t.Fatalf("Galil AR price: expected 1800, got %d", got)
+	}
+	if got := purchasePriceForAddition("vesthelm", map[string]int{"vest": 1}); got != 350 {
+		t.Fatalf("helmet upgrade price: expected 350, got %d", got)
+	}
+	if isDonateWeapon("flashbang") || isDonateWeapon("smokegrenade") || isDonateWeapon("vest") {
+		t.Fatal("grenades/gear must not be inferred as right-click weapon donations")
+	}
+	if !isDonateWeapon("ak47") || !isDonateWeapon("p250") {
+		t.Fatal("normal guns must be eligible for right-click donation inference")
+	}
+}
+
 func TestNormalizeEventItemName(t *testing.T) {
 	tests := map[string]string{
-		"weapon_ak47":        "ak47",
+		"weapon_ak47":          "ak47",
 		"weapon_m4a1_silencer": "m4a1_silencer",
-		"item_assaultsuit":   "vesthelm",
-		"fiveseven":          "fn57",
+		"item_assaultsuit":     "vesthelm",
+		"fiveseven":            "fn57",
 	}
 	for input, expected := range tests {
 		if got := normalizeEventItemName(input); got != expected {

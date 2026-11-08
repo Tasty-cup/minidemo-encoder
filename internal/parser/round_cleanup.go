@@ -110,9 +110,14 @@ func isRoundDirectoryName(name string) bool {
 
 func clearTransientRoundState() {
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
+	grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
 	recentPickups = make(map[TickPlayer]int)
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
+	purchaseObservation = make(map[uint64]purchaseObservationState)
+	moneySpendEvidenceByPlayer = make(map[uint64][]moneySpendEvidence)
+	recentInferredPurchases = make(map[rawPurchaseKey]inferredPurchaseEvidence)
+	pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
 	pendingBombPlant = nil
 	playerLastScopedState = make(map[uint64]bool)
 	weaponTracker = NewWeaponTracker()

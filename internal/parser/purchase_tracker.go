@@ -42,44 +42,52 @@ type RoundPurchaseData struct {
 type AllRoundsPurchaseData map[string]*RoundPurchaseData
 
 type BuyDropRecord struct {
-	Round                 int     `json:"round"`
-	Team                  string  `json:"team"`
-	BuyerName             string  `json:"buyer_name"`
-	BuyerSteamID          uint64  `json:"buyer_steamid"`
-	Item                  string  `json:"item"`
-	Slot                  string  `json:"slot"`
-	DropTick              int     `json:"drop_tick"`
-	DropTimeFromRoundStart float64 `json:"drop_time_from_round_start"`
-	DropTimeAfterFreeze    float64 `json:"drop_time_after_freeze"`
-	ReceiverName          string  `json:"receiver_name,omitempty"`
-	ReceiverSteamID       uint64  `json:"receiver_steamid,omitempty"`
-	PickupTick            int     `json:"pickup_tick,omitempty"`
-	PickupTimeFromRoundStart float64 `json:"pickup_time_from_round_start,omitempty"`
-	PickupTimeAfterFreeze float64 `json:"pickup_time_after_freeze,omitempty"`
-	Detection             string  `json:"detection"`
-	Source                string  `json:"source"`
-	Confidence            string  `json:"confidence"`
+	Round                      int     `json:"round"`
+	Team                       string  `json:"team"`
+	BuyerName                  string  `json:"buyer_name"`
+	BuyerSteamID               uint64  `json:"buyer_steamid"`
+	Item                       string  `json:"item"`
+	Slot                       string  `json:"slot"`
+	PurchaseTick               int     `json:"purchase_tick,omitempty"`
+	PurchaseTimeFromRoundStart float64 `json:"purchase_time_from_round_start,omitempty"`
+	PurchaseTimeAfterFreeze    float64 `json:"purchase_time_after_freeze,omitempty"`
+	MoneySpent                 int     `json:"money_spent,omitempty"`
+	DropTick                   int     `json:"drop_tick"`
+	DropTimeFromRoundStart     float64 `json:"drop_time_from_round_start"`
+	DropTimeAfterFreeze        float64 `json:"drop_time_after_freeze"`
+	ReceiverName               string  `json:"receiver_name,omitempty"`
+	ReceiverSteamID            uint64  `json:"receiver_steamid,omitempty"`
+	PickupTick                 int     `json:"pickup_tick,omitempty"`
+	PickupTimeFromRoundStart   float64 `json:"pickup_time_from_round_start,omitempty"`
+	PickupTimeAfterFreeze      float64 `json:"pickup_time_after_freeze,omitempty"`
+	Detection                  string  `json:"detection"`
+	Source                     string  `json:"source"`
+	Confidence                 string  `json:"confidence"`
 }
 
 type WeaponDropRecord struct {
-	Round                  int     `json:"round"`
-	Team                   string  `json:"team"`
-	PlayerName             string  `json:"player_name"`
-	PlayerSteamID          uint64  `json:"player_steamid"`
-	Item                   string  `json:"item"`
-	Slot                   string  `json:"slot"`
-	DropTick               int     `json:"drop_tick"`
-	DropTimeFromRoundStart float64 `json:"drop_time_from_round_start"`
-	DropTimeAfterFreeze    float64 `json:"drop_time_after_freeze"`
-	InBuyWindow            bool    `json:"in_buy_window"`
-	RecentPurchase         bool    `json:"recent_purchase"`
-	ReceiverName           string  `json:"receiver_name,omitempty"`
-	ReceiverSteamID        uint64  `json:"receiver_steamid,omitempty"`
-	PickupTick             int     `json:"pickup_tick,omitempty"`
-	PickupTimeFromRoundStart float64 `json:"pickup_time_from_round_start,omitempty"`
-	PickupTimeAfterFreeze  float64 `json:"pickup_time_after_freeze,omitempty"`
-	Detection              string  `json:"detection"`
-	buyDropIndex           int
+	Round                      int     `json:"round"`
+	Team                       string  `json:"team"`
+	PlayerName                 string  `json:"player_name"`
+	PlayerSteamID              uint64  `json:"player_steamid"`
+	Item                       string  `json:"item"`
+	Slot                       string  `json:"slot"`
+	PurchaseTick               int     `json:"purchase_tick,omitempty"`
+	PurchaseTimeFromRoundStart float64 `json:"purchase_time_from_round_start,omitempty"`
+	PurchaseTimeAfterFreeze    float64 `json:"purchase_time_after_freeze,omitempty"`
+	MoneySpent                 int     `json:"money_spent,omitempty"`
+	DropTick                   int     `json:"drop_tick"`
+	DropTimeFromRoundStart     float64 `json:"drop_time_from_round_start"`
+	DropTimeAfterFreeze        float64 `json:"drop_time_after_freeze"`
+	InBuyWindow                bool    `json:"in_buy_window"`
+	RecentPurchase             bool    `json:"recent_purchase"`
+	ReceiverName               string  `json:"receiver_name,omitempty"`
+	ReceiverSteamID            uint64  `json:"receiver_steamid,omitempty"`
+	PickupTick                 int     `json:"pickup_tick,omitempty"`
+	PickupTimeFromRoundStart   float64 `json:"pickup_time_from_round_start,omitempty"`
+	PickupTimeAfterFreeze      float64 `json:"pickup_time_after_freeze,omitempty"`
+	Detection                  string  `json:"detection"`
+	buyDropIndex               int
 }
 
 type rawPurchaseKey struct {
@@ -88,20 +96,63 @@ type rawPurchaseKey struct {
 }
 
 type rawPurchaseEvent struct {
-	Round             int
-	Team              string
-	BuyerName         string
-	BuyerSteamID      uint64
-	Tick              int
+	Round              int
+	Team               string
+	BuyerName          string
+	BuyerSteamID       uint64
+	Tick               int
 	TimeFromRoundStart float64
-	TimeAfterFreeze   float64
-	SawBuyerPickup    bool
+	TimeAfterFreeze    float64
+	SawBuyerPickup     bool
+}
+
+type purchaseObservationState struct {
+	Round         int
+	LastMoney     int
+	LastInventory map[string]int
+}
+
+type moneySpendEvidence struct {
+	Round              int
+	Team               string
+	BuyerName          string
+	BuyerSteamID       uint64
+	Tick               int
+	TimeFromRoundStart float64
+	TimeAfterFreeze    float64
+	Amount             int
+	Matched            bool
+	MatchedItem        string
+	Action             ItemAction
+}
+
+type inferredPurchaseEvidence struct {
+	Round              int
+	Team               string
+	BuyerName          string
+	BuyerSteamID       uint64
+	Item               string
+	Tick               int
+	TimeFromRoundStart float64
+	TimeAfterFreeze    float64
+	Amount             int
+}
+
+type inventoryAdditionEvidence struct {
+	Round int
+	Item  string
+	Tick  int
+	Cost  int
 }
 
 var allBuyDrops []BuyDropRecord
 var allWeaponDrops []WeaponDropRecord
 var recentRawPurchases map[rawPurchaseKey]rawPurchaseEvent
 var pendingWeaponDrops map[string][]int
+var purchaseObservation map[uint64]purchaseObservationState
+var moneySpendEvidenceByPlayer map[uint64][]moneySpendEvidence
+var recentInferredPurchases map[rawPurchaseKey]inferredPurchaseEvidence
+var pendingInventoryAdditions map[uint64][]inventoryAdditionEvidence
 
 func teamNameForPlayer(player *common.Player) string {
 	if player == nil {
@@ -194,20 +245,277 @@ func appendPurchaseRecord(roundPurchases *RoundPurchaseData, player *common.Play
 	if roundPurchases == nil || player == nil || item == "" || shouldFilterWeapon(item) {
 		return
 	}
-	var teamMap map[string]*PlayerPurchaseData
-	if player.Team == common.TeamTerrorists {
-		teamMap = roundPurchases.T
-	} else if player.Team == common.TeamCounterTerrorists {
-		teamMap = roundPurchases.CT
-	} else {
+	team := teamNameForPlayer(player)
+	if team == "Unknown" {
 		return
 	}
-	if _, exists := teamMap[player.Name]; !exists {
+	var exists bool
+	if team == "T" {
+		_, exists = roundPurchases.T[player.Name]
+	} else {
+		_, exists = roundPurchases.CT[player.Name]
+	}
+	if !exists {
 		initializePlayerInRound(player, roundPurchases)
 	}
-	teamMap[player.Name].Purchases = append(teamMap[player.Name].Purchases, PurchaseRecord{
+	appendPurchaseRecordByIdentity(roundPurchases, team, player.Name, item, action, eventTime)
+}
+
+func appendPurchaseRecordByIdentity(roundPurchases *RoundPurchaseData, team, playerName, item string, action ItemAction, eventTime float64) {
+	if roundPurchases == nil || playerName == "" || item == "" || shouldFilterWeapon(item) {
+		return
+	}
+
+	var teamMap map[string]*PlayerPurchaseData
+	switch team {
+	case "T":
+		teamMap = roundPurchases.T
+	case "CT":
+		teamMap = roundPurchases.CT
+	default:
+		return
+	}
+
+	if teamMap[playerName] == nil {
+		teamMap[playerName] = &PlayerPurchaseData{
+			InitialInventory:      []string{},
+			Purchases:             []PurchaseRecord{},
+			FreezetimeEndGrenades: []string{},
+		}
+	}
+
+	teamMap[playerName].Purchases = append(teamMap[playerName].Purchases, PurchaseRecord{
 		Time: eventTime, Item: item, Slot: equipmentSlotFromName(item), Action: action,
 	})
+}
+
+func replaceRecentPurchaseWithBuyDrop(roundPurchases *RoundPurchaseData, team, playerName, item string, purchaseTime float64) bool {
+	if roundPurchases == nil {
+		return false
+	}
+	var teamMap map[string]*PlayerPurchaseData
+	if team == "T" {
+		teamMap = roundPurchases.T
+	} else if team == "CT" {
+		teamMap = roundPurchases.CT
+	} else {
+		return false
+	}
+	playerData := teamMap[playerName]
+	if playerData == nil {
+		return false
+	}
+	for i := len(playerData.Purchases) - 1; i >= 0; i-- {
+		record := &playerData.Purchases[i]
+		if record.Item != item || record.Action != ActionPurchase {
+			continue
+		}
+		if purchaseTime > 0 && record.Time > 0 && record.Time-purchaseTime > 1.0 {
+			continue
+		}
+		record.Action = ActionBuyDrop
+		return true
+	}
+	return false
+}
+
+func removePurchaseAction(roundPurchases *RoundPurchaseData, team, playerName, item string, action ItemAction, eventTime float64) bool {
+	if roundPurchases == nil {
+		return false
+	}
+	var teamMap map[string]*PlayerPurchaseData
+	if team == "T" {
+		teamMap = roundPurchases.T
+	} else if team == "CT" {
+		teamMap = roundPurchases.CT
+	} else {
+		return false
+	}
+	playerData := teamMap[playerName]
+	if playerData == nil {
+		return false
+	}
+	for i := len(playerData.Purchases) - 1; i >= 0; i-- {
+		record := playerData.Purchases[i]
+		if record.Item != item || record.Action != action || absFloat(record.Time-eventTime) > 0.25 {
+			continue
+		}
+		playerData.Purchases = append(playerData.Purchases[:i], playerData.Purchases[i+1:]...)
+		return true
+	}
+	return false
+}
+
+func absFloat(value float64) float64 {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
+func snapshotPurchaseInventory(player *common.Player) map[string]int {
+	result := make(map[string]int, 16)
+	if player == nil {
+		return result
+	}
+	for _, item := range getFinalInventory(player) {
+		if item != "" {
+			result[item]++
+		}
+	}
+	return result
+}
+
+func purchasePriceForAddition(item string, previousInventory map[string]int) int {
+	if shouldFilterWeapon(item) {
+		return 0
+	}
+	// 已经有防弹衣时购买头盔，CS:GO 实际只扣头盔升级差价 350。
+	if item == "vesthelm" && previousInventory["vest"] > 0 {
+		return 350
+	}
+	return getEquipmentPrice(item)
+}
+
+func isDonateWeapon(item string) bool {
+	slot := equipmentSlotFromName(item)
+	return slot == "pistol" || slot == "smg" || slot == "rifle" || slot == "sniper" || slot == "heavy" || slot == "zeus"
+}
+
+func initializePurchaseObservation(player *common.Player, roundNum int) {
+	if player == nil || roundNum <= 0 {
+		return
+	}
+	purchaseObservation[player.SteamID64] = purchaseObservationState{
+		Round:         roundNum,
+		LastMoney:     player.Money(),
+		LastInventory: snapshotPurchaseInventory(player),
+	}
+}
+
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
+func hasRecentRawPurchase(steamID uint64, item string, tick int) bool {
+	purchase, ok := recentRawPurchases[rawPurchaseKey{SteamID: steamID, Item: item}]
+	return ok && absInt(purchase.Tick-tick) <= 64
+}
+
+func consumeMoneySpendForCost(steamID uint64, roundNum, cost, referenceTick, maxTickDistance int, item string, action ItemAction) (moneySpendEvidence, bool) {
+	if cost <= 0 {
+		return moneySpendEvidence{}, false
+	}
+	spends := moneySpendEvidenceByPlayer[steamID]
+	for i := len(spends) - 1; i >= 0; i-- {
+		spend := &spends[i]
+		if spend.Matched || spend.Round != roundNum || spend.Amount != cost {
+			continue
+		}
+		if absInt(spend.Tick-referenceTick) > maxTickDistance {
+			continue
+		}
+		spend.Matched = true
+		spend.MatchedItem = item
+		spend.Action = action
+		matched := *spend
+		moneySpendEvidenceByPlayer[steamID] = spends
+		return matched, true
+	}
+	return moneySpendEvidence{}, false
+}
+
+func rememberInferredPurchase(spend moneySpendEvidence, item string) {
+	recentInferredPurchases[rawPurchaseKey{SteamID: spend.BuyerSteamID, Item: item}] = inferredPurchaseEvidence{
+		Round: spend.Round, Team: spend.Team, BuyerName: spend.BuyerName,
+		BuyerSteamID: spend.BuyerSteamID, Item: item, Tick: spend.Tick,
+		TimeFromRoundStart: spend.TimeFromRoundStart, TimeAfterFreeze: spend.TimeAfterFreeze,
+		Amount: spend.Amount,
+	}
+}
+
+func getRecentInferredPurchase(steamID uint64, item string, roundNum, tick int) (inferredPurchaseEvidence, bool) {
+	purchase, ok := recentInferredPurchases[rawPurchaseKey{SteamID: steamID, Item: item}]
+	if !ok || purchase.Round != roundNum || tick < purchase.Tick || tick-purchase.Tick > 2560 {
+		return inferredPurchaseEvidence{}, false
+	}
+	return purchase, true
+}
+
+func recordInferredSelfPurchase(spend moneySpendEvidence, item string, roundPurchases *RoundPurchaseData) {
+	if !hasRecentRawPurchase(spend.BuyerSteamID, item, spend.Tick) {
+		appendPurchaseRecordByIdentity(roundPurchases, spend.Team, spend.BuyerName, item, ActionPurchase, spend.TimeFromRoundStart)
+	}
+	rememberInferredPurchase(spend, item)
+}
+
+func matchPendingAdditionWithSpend(player *common.Player, roundNum int, addition inventoryAdditionEvidence, roundPurchases *RoundPurchaseData) bool {
+	spend, ok := consumeMoneySpendForCost(player.SteamID64, roundNum, addition.Cost, addition.Tick, 128, addition.Item, ActionPurchase)
+	if !ok {
+		return false
+	}
+	recordInferredSelfPurchase(spend, addition.Item, roundPurchases)
+	return true
+}
+
+func observePurchaseState(player *common.Player, roundNum, tick int, timeFromRoundStart, timeAfterFreeze float64, inBuyWindow bool, roundPurchases *RoundPurchaseData) {
+	if player == nil || roundNum <= 0 || !inBuyWindow {
+		return
+	}
+	team := teamNameForPlayer(player)
+	if team == "Unknown" {
+		return
+	}
+
+	state, exists := purchaseObservation[player.SteamID64]
+	if !exists || state.Round != roundNum {
+		initializePurchaseObservation(player, roundNum)
+		return
+	}
+
+	currentMoney := player.Money()
+	currentInventory := snapshotPurchaseInventory(player)
+
+	if inBuyWindow && currentMoney < state.LastMoney {
+		moneySpendEvidenceByPlayer[player.SteamID64] = append(moneySpendEvidenceByPlayer[player.SteamID64], moneySpendEvidence{
+			Round: roundNum, Team: team, BuyerName: player.Name, BuyerSteamID: player.SteamID64,
+			Tick: tick, TimeFromRoundStart: timeFromRoundStart, TimeAfterFreeze: timeAfterFreeze,
+			Amount: state.LastMoney - currentMoney,
+		})
+
+		// 某些Demo的库存属性会比金钱早更新一帧。新扣款到达后，再尝试匹配此前暂存的库存新增。
+		pending := pendingInventoryAdditions[player.SteamID64]
+		kept := pending[:0]
+		for _, addition := range pending {
+			if addition.Round != roundNum || tick-addition.Tick > 128 {
+				continue
+			}
+			if !matchPendingAdditionWithSpend(player, roundNum, addition, roundPurchases) {
+				kept = append(kept, addition)
+			}
+		}
+		pendingInventoryAdditions[player.SteamID64] = kept
+	}
+
+	if inBuyWindow {
+		for item, currentCount := range currentInventory {
+			added := currentCount - state.LastInventory[item]
+			for i := 0; i < added; i++ {
+				cost := purchasePriceForAddition(item, state.LastInventory)
+				addition := inventoryAdditionEvidence{Round: roundNum, Item: item, Tick: tick, Cost: cost}
+				if cost <= 0 || !matchPendingAdditionWithSpend(player, roundNum, addition, roundPurchases) {
+					pendingInventoryAdditions[player.SteamID64] = append(pendingInventoryAdditions[player.SteamID64], addition)
+				}
+			}
+		}
+	}
+
+	state.LastMoney = currentMoney
+	state.LastInventory = currentInventory
+	purchaseObservation[player.SteamID64] = state
 }
 
 func weaponDropPendingKey(team, item string) string {
@@ -227,30 +535,102 @@ func recordRawWeaponDrop(roundNum int, player *common.Player, item string, tick 
 			detection = "purchase_then_drop"
 		} else {
 			detection = "direct_buy_drop_candidate"
+			allBuyDrops = append(allBuyDrops, BuyDropRecord{
+				Round: roundNum, Team: teamNameForPlayer(player), BuyerName: player.Name,
+				BuyerSteamID: player.SteamID64, Item: item, Slot: equipmentSlotFromName(item),
+				PurchaseTick: purchase.Tick, PurchaseTimeFromRoundStart: purchase.TimeFromRoundStart,
+				PurchaseTimeAfterFreeze: purchase.TimeAfterFreeze,
+				DropTick:                tick, DropTimeFromRoundStart: timeFromRoundStart,
+				DropTimeAfterFreeze: timeAfterFreeze, Detection: detection,
+				Source: "item_purchase+item_remove", Confidence: "medium",
+			})
+			buyDropIndex = len(allBuyDrops) - 1
 		}
-		allBuyDrops = append(allBuyDrops, BuyDropRecord{
-			Round: roundNum, Team: teamNameForPlayer(player), BuyerName: player.Name,
-			BuyerSteamID: player.SteamID64, Item: item, Slot: equipmentSlotFromName(item),
-			DropTick: tick, DropTimeFromRoundStart: timeFromRoundStart,
-			DropTimeAfterFreeze: timeAfterFreeze, Detection: detection,
-			Source: "item_purchase+item_remove", Confidence: "high",
-		})
-		buyDropIndex = len(allBuyDrops) - 1
+	} else if inBuyWindow && isDonateWeapon(item) {
+		// HLTV Demo 可能没有 item_purchase。若玩家在 item_remove 附近恰好扣除了
+		// 该武器的完整价格，并且这笔扣款尚未被自己的库存新增消费，则可高可信
+		// 认定为购买菜单直接给队友购买/丢出。
+		price := getEquipmentPrice(item)
+		if spend, ok := consumeMoneySpendForCost(player.SteamID64, roundNum, price, tick, 64, item, ActionBuyDrop); ok {
+			recentPurchase = true
+			detection = "right_click_buy_drop"
+			if !replaceRecentPurchaseWithBuyDrop(currentRoundPurchases, spend.Team, spend.BuyerName, item, spend.TimeFromRoundStart) {
+				appendPurchaseRecordByIdentity(currentRoundPurchases, spend.Team, spend.BuyerName, item, ActionBuyDrop, spend.TimeFromRoundStart)
+			}
+			allBuyDrops = append(allBuyDrops, BuyDropRecord{
+				Round: roundNum, Team: spend.Team, BuyerName: spend.BuyerName,
+				BuyerSteamID: spend.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
+				PurchaseTick: spend.Tick, PurchaseTimeFromRoundStart: spend.TimeFromRoundStart,
+				PurchaseTimeAfterFreeze: spend.TimeAfterFreeze, MoneySpent: spend.Amount,
+				DropTick: tick, DropTimeFromRoundStart: timeFromRoundStart,
+				DropTimeAfterFreeze: timeAfterFreeze,
+				Detection:           detection, Source: "money+item_remove", Confidence: "medium",
+			})
+			buyDropIndex = len(allBuyDrops) - 1
+		}
 	}
 
 	record := WeaponDropRecord{
 		Round: roundNum, Team: teamNameForPlayer(player), PlayerName: player.Name,
 		PlayerSteamID: player.SteamID64, Item: item, Slot: equipmentSlotFromName(item),
-		DropTick: tick, DropTimeFromRoundStart: timeFromRoundStart,
+		PurchaseTick: 0,
+		DropTick:     tick, DropTimeFromRoundStart: timeFromRoundStart,
 		DropTimeAfterFreeze: timeAfterFreeze, InBuyWindow: inBuyWindow,
 		RecentPurchase: recentPurchase, Detection: detection, buyDropIndex: buyDropIndex,
+	}
+	if buyDropIndex >= 0 && buyDropIndex < len(allBuyDrops) {
+		buyDrop := allBuyDrops[buyDropIndex]
+		record.PurchaseTick = buyDrop.PurchaseTick
+		record.PurchaseTimeFromRoundStart = buyDrop.PurchaseTimeFromRoundStart
+		record.PurchaseTimeAfterFreeze = buyDrop.PurchaseTimeAfterFreeze
+		record.MoneySpent = buyDrop.MoneySpent
 	}
 	allWeaponDrops = append(allWeaponDrops, record)
 	key := weaponDropPendingKey(record.Team, item)
 	pendingWeaponDrops[key] = append(pendingWeaponDrops[key], len(allWeaponDrops)-1)
 }
 
-func recordRawWeaponPickup(player *common.Player, item string, tick int, timeFromRoundStart, timeAfterFreeze float64) (wasPurchase bool, matchedDrop bool) {
+func consumeTeamMoneySpendForItem(team string, receiverSteamID uint64, item string, roundNum, tick, maxTickDistance int) (moneySpendEvidence, bool) {
+	price := getEquipmentPrice(item)
+	if price <= 0 {
+		return moneySpendEvidence{}, false
+	}
+
+	bestSteamID := uint64(0)
+	bestIndex := -1
+	bestDistance := maxTickDistance + 1
+	for steamID, spends := range moneySpendEvidenceByPlayer {
+		if steamID == receiverSteamID {
+			continue
+		}
+		for i := len(spends) - 1; i >= 0; i-- {
+			spend := spends[i]
+			if spend.Matched || spend.Round != roundNum || spend.Team != team || spend.Amount != price {
+				continue
+			}
+			distance := absInt(spend.Tick - tick)
+			if distance > maxTickDistance || distance >= bestDistance {
+				continue
+			}
+			bestSteamID = steamID
+			bestIndex = i
+			bestDistance = distance
+		}
+	}
+
+	if bestIndex < 0 {
+		return moneySpendEvidence{}, false
+	}
+	spends := moneySpendEvidenceByPlayer[bestSteamID]
+	spends[bestIndex].Matched = true
+	spends[bestIndex].MatchedItem = item
+	spends[bestIndex].Action = ActionBuyDrop
+	matched := spends[bestIndex]
+	moneySpendEvidenceByPlayer[bestSteamID] = spends
+	return matched, true
+}
+
+func recordRawWeaponPickup(player *common.Player, item string, roundNum, tick int, timeFromRoundStart, timeAfterFreeze float64) (wasPurchase bool, matchedDrop bool) {
 	if player == nil || item == "" {
 		return false, false
 	}
@@ -285,22 +665,38 @@ func recordRawWeaponPickup(player *common.Player, item string, tick int, timeFro
 			buyDrop.PickupTick = tick
 			buyDrop.PickupTimeFromRoundStart = timeFromRoundStart
 			buyDrop.PickupTimeAfterFreeze = timeAfterFreeze
-		} else if record.InBuyWindow {
-			// HLTV Demo 经常完全没有 item_purchase 事件。此时无法判断这把枪
-			// 是右键直接购买还是先买后手动丢弃，但“购买阶段同队玩家之间的
-			// 同名武器转移”本身是可靠可观察的，单独以中等可信度记录。
-			allBuyDrops = append(allBuyDrops, BuyDropRecord{
-				Round: record.Round, Team: record.Team, BuyerName: record.PlayerName,
-				BuyerSteamID: record.PlayerSteamID, Item: record.Item, Slot: record.Slot,
-				DropTick: record.DropTick, DropTimeFromRoundStart: record.DropTimeFromRoundStart,
-				DropTimeAfterFreeze: record.DropTimeAfterFreeze,
-				ReceiverName: player.Name, ReceiverSteamID: player.SteamID64,
-				PickupTick: tick, PickupTimeFromRoundStart: timeFromRoundStart,
-				PickupTimeAfterFreeze: timeAfterFreeze,
-				Detection: "buy_window_team_transfer",
-				Source: "item_remove+item_pickup", Confidence: "medium",
-			})
-			record.buyDropIndex = len(allBuyDrops) - 1
+		} else if record.InBuyWindow && isDonateWeapon(item) {
+			// HLTV Demo 不提供 donated 标志。按资金账判断：购买阶段发生枪械转移，
+			// 且转出方在附近存在尚未被自购库存匹配的完整价格扣款。
+			// 已经被买家库存消费的款项不可重复解释为右键赠枪。
+			spend, ok := consumeMoneySpendForCost(record.PlayerSteamID, record.Round, getEquipmentPrice(item), record.DropTick, 64, item, ActionBuyDrop)
+			if ok {
+				// item_remove 到达时金钱属性可能还没更新；到队友真正拾取时再次匹配。
+				// 如果能对上完整武器价格，则升级为高可信右键购买，而不是普通转移。
+				removePurchaseAction(currentRoundPurchases, record.Team, record.PlayerName, item, ActionDrop, record.DropTimeFromRoundStart)
+				if !replaceRecentPurchaseWithBuyDrop(currentRoundPurchases, spend.Team, spend.BuyerName, item, spend.TimeFromRoundStart) {
+					appendPurchaseRecordByIdentity(currentRoundPurchases, spend.Team, spend.BuyerName, item, ActionBuyDrop, spend.TimeFromRoundStart)
+				}
+				allBuyDrops = append(allBuyDrops, BuyDropRecord{
+					Round: record.Round, Team: spend.Team, BuyerName: spend.BuyerName,
+					BuyerSteamID: spend.BuyerSteamID, Item: item, Slot: record.Slot,
+					PurchaseTick: spend.Tick, PurchaseTimeFromRoundStart: spend.TimeFromRoundStart,
+					PurchaseTimeAfterFreeze: spend.TimeAfterFreeze, MoneySpent: spend.Amount,
+					DropTick: record.DropTick, DropTimeFromRoundStart: record.DropTimeFromRoundStart,
+					DropTimeAfterFreeze: record.DropTimeAfterFreeze,
+					ReceiverName:        player.Name, ReceiverSteamID: player.SteamID64,
+					PickupTick: tick, PickupTimeFromRoundStart: timeFromRoundStart,
+					PickupTimeAfterFreeze: timeAfterFreeze,
+					Detection:             "right_click_buy_drop", Source: "money+item_remove+item_pickup", Confidence: "medium",
+				})
+				record.buyDropIndex = len(allBuyDrops) - 1
+				record.RecentPurchase = true
+				record.Detection = "right_click_buy_drop"
+				record.PurchaseTick = spend.Tick
+				record.PurchaseTimeFromRoundStart = spend.TimeFromRoundStart
+				record.PurchaseTimeAfterFreeze = spend.TimeAfterFreeze
+				record.MoneySpent = spend.Amount
+			}
 		}
 		return false, true
 	}
@@ -325,27 +721,67 @@ func recordRawWeaponPickup(player *common.Player, item string, tick int, timeFro
 		}
 	}
 	if foundCandidate {
+		replaceRecentPurchaseWithBuyDrop(currentRoundPurchases, candidate.Team, candidate.BuyerName, item, candidate.TimeFromRoundStart)
 		buyDrop := BuyDropRecord{
 			Round: candidate.Round, Team: candidate.Team, BuyerName: candidate.BuyerName,
 			BuyerSteamID: candidate.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
-			DropTick: candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
+			PurchaseTick: candidate.Tick, PurchaseTimeFromRoundStart: candidate.TimeFromRoundStart,
+			PurchaseTimeAfterFreeze: candidate.TimeAfterFreeze,
+			DropTick:                candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
 			DropTimeAfterFreeze: candidate.TimeAfterFreeze,
-			ReceiverName: player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
+			ReceiverName:        player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
 			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
 			Detection: "direct_buy_drop_no_item_remove",
-			Source: "item_purchase+item_pickup", Confidence: "high",
+			Source:    "item_purchase+item_pickup", Confidence: "medium",
 		}
 		allBuyDrops = append(allBuyDrops, buyDrop)
 		allWeaponDrops = append(allWeaponDrops, WeaponDropRecord{
 			Round: candidate.Round, Team: candidate.Team, PlayerName: candidate.BuyerName,
 			PlayerSteamID: candidate.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
-			DropTick: candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
+			PurchaseTick: candidate.Tick, PurchaseTimeFromRoundStart: candidate.TimeFromRoundStart,
+			PurchaseTimeAfterFreeze: candidate.TimeAfterFreeze,
+			DropTick:                candidate.Tick, DropTimeFromRoundStart: candidate.TimeFromRoundStart,
 			DropTimeAfterFreeze: candidate.TimeAfterFreeze, InBuyWindow: true, RecentPurchase: true,
 			ReceiverName: player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
 			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
 			Detection: "direct_buy_drop_no_item_remove", buyDropIndex: len(allBuyDrops) - 1,
 		})
 		delete(recentRawPurchases, candidateKey)
+		return false, true
+	}
+
+	// HLTV Demo 没有 item_purchase / item_remove 时，右键购买仍会体现为：
+	// 某个同队玩家扣除完整武器价格，随后另一名队友直接 item_pickup。
+	if isDonateWeapon(item) {
+		spend, ok := consumeTeamMoneySpendForItem(teamNameForPlayer(player), player.SteamID64, item, roundNum, tick, 96)
+		if !ok {
+			return false, false
+		}
+		appendPurchaseRecordByIdentity(currentRoundPurchases, spend.Team, spend.BuyerName, item, ActionBuyDrop, spend.TimeFromRoundStart)
+		buyDrop := BuyDropRecord{
+			Round: spend.Round, Team: spend.Team, BuyerName: spend.BuyerName,
+			BuyerSteamID: spend.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
+			PurchaseTick: spend.Tick, PurchaseTimeFromRoundStart: spend.TimeFromRoundStart,
+			PurchaseTimeAfterFreeze: spend.TimeAfterFreeze, MoneySpent: spend.Amount,
+			DropTick: spend.Tick, DropTimeFromRoundStart: spend.TimeFromRoundStart,
+			DropTimeAfterFreeze: spend.TimeAfterFreeze,
+			ReceiverName:        player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
+			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
+			Detection: "right_click_buy_drop_no_item_remove",
+			Source:    "money+item_pickup", Confidence: "medium",
+		}
+		allBuyDrops = append(allBuyDrops, buyDrop)
+		allWeaponDrops = append(allWeaponDrops, WeaponDropRecord{
+			Round: spend.Round, Team: spend.Team, PlayerName: spend.BuyerName,
+			PlayerSteamID: spend.BuyerSteamID, Item: item, Slot: equipmentSlotFromName(item),
+			PurchaseTick: spend.Tick, PurchaseTimeFromRoundStart: spend.TimeFromRoundStart,
+			PurchaseTimeAfterFreeze: spend.TimeAfterFreeze, MoneySpent: spend.Amount,
+			DropTick: spend.Tick, DropTimeFromRoundStart: spend.TimeFromRoundStart,
+			DropTimeAfterFreeze: spend.TimeAfterFreeze, InBuyWindow: true, RecentPurchase: true,
+			ReceiverName: player.Name, ReceiverSteamID: player.SteamID64, PickupTick: tick,
+			PickupTimeFromRoundStart: timeFromRoundStart, PickupTimeAfterFreeze: timeAfterFreeze,
+			Detection: "right_click_buy_drop_no_item_remove", buyDropIndex: len(allBuyDrops) - 1,
+		})
 		return false, true
 	}
 	return false, false
@@ -519,7 +955,7 @@ var rawMoneyData = &MoneyData{
 
 var equipmentPrices = map[string]int{
 	"ak47": 2700, "m4a1": 3100, "m4a1_silencer": 2900, "awp": 4750,
-	"famas": 2250, "galilar": 2000, "ssg08": 1700, "aug": 3300,
+	"famas": 2050, "galilar": 1800, "ssg08": 1700, "aug": 3300,
 	"sg556": 3000, "scar20": 5000, "g3sg1": 5000,
 	"mp9": 1250, "mac10": 1050, "ump45": 1200, "p90": 2350,
 	"bizon": 1400, "mp7": 1500, "mp5sd": 1500,
@@ -917,19 +1353,11 @@ func optimizeInitialInventory(playerData *PlayerPurchaseData) []string {
 }
 
 func savePurchaseData(data AllRoundsPurchaseData) error {
-	if recordMode == "late_start" {
-		return savePurchaseDataOptimized(data)
-	}
-
 	if err := savePurchaseDataRaw(data); err != nil {
 		return err
 	}
 
-	if err := savePurchaseDataOptimized(data); err != nil {
-		return err
-	}
-
-	return nil
+	return savePurchaseDataOptimized(data)
 }
 
 func savePurchaseDataRaw(data AllRoundsPurchaseData) error {

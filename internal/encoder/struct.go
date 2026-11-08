@@ -8,14 +8,17 @@ type FrameInitInfo struct {
 
 // replay frame
 type FrameInfo struct {
-	SourceTick        int
+	SourceTick int
+	// Fractional demo tick of an output frame. Zero falls back to SourceTick.
+	// This permits output rates higher than the source tick rate.
+	SourcePosition    float64
 	PersistentButtons int32
 	PlayerButtons     int32
 	PlayerImpulse     int32
 	ActualVelocity    [3]float32
 	PredictedVelocity [3]float32
 	PredictedAngles   [2]float32
-	Origin            [3]float32 
+	Origin            [3]float32
 	CSWeaponID        int32
 	PlayerSubtype     int32
 	PlayerSeed        int32

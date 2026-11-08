@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	ilog "github.com/hx-w/minidemo-encoder/internal/logger"
@@ -19,6 +21,17 @@ var bufMap map[string]*bytes.Buffer = make(map[string]*bytes.Buffer)
 var PlayerFramesMap map[string][]FrameInfo = make(map[string][]FrameInfo)
 
 var saveDir string = "./output"
+
+func HasPlayerHeader(playerName string) bool {
+	buf := bufMap[playerName]
+	return buf != nil && buf.Len() > 0
+}
+
+// Reset separates independent full/pregame conversions in one process.
+func Reset() {
+	bufMap = make(map[string]*bytes.Buffer)
+	PlayerFramesMap = make(map[string][]FrameInfo)
+}
 
 func init() {
 	if ok, _ := PathExists(saveDir); !ok {
@@ -73,7 +86,37 @@ func InitPlayer(initFrame FrameInitInfo) {
 	}
 }
 
-func WriteToRecFile(playerName string, roundNum int32, teamSide string) {
+// SetInitialFrame makes the .rec header match the first surviving frame after trimming.
+func SetInitialFrame(playerName string, frame FrameInfo) {
+	InitPlayer(FrameInitInfo{PlayerName: playerName, Position: frame.Origin, Angles: frame.PredictedAngles})
+}
+
+func validateFilePlayerName(name string) error {
+	if len([]byte(name)) > 127 || name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid REC player name: %q", name)
+	}
+	if strings.ContainsAny(name, "<>:\\/\"|?*") || strings.HasSuffix(name, ".") ||
+		strings.HasSuffix(name, " ") || filepath.Base(name) != name {
+		return fmt.Errorf("unsafe REC player file name: %q", name)
+	}
+	upper := strings.ToUpper(strings.SplitN(name, ".", 2)[0])
+	if upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+		(len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) &&
+			upper[3] >= '1' && upper[3] <= '9') {
+		return fmt.Errorf("reserved Windows player file name: %q", name)
+	}
+	return nil
+}
+
+func WriteToRecFile(playerName string, roundNum int32, teamSide string) error {
+	frames := PlayerFramesMap[playerName]
+	if err := ValidateFrames(playerName, frames); err != nil {
+		ilog.ErrorLogger.Printf("REC 校验失败 [%s]: %s\n", playerName, err)
+		return err
+	}
+	if err := validateFilePlayerName(playerName); err != nil {
+		return err
+	}
 	roundDir := fmt.Sprintf("%s/round%d", saveDir, roundNum)
 	teamDir := fmt.Sprintf("%s/%s", roundDir, teamSide)
 
@@ -81,20 +124,19 @@ func WriteToRecFile(playerName string, roundNum int32, teamSide string) {
 		err := os.MkdirAll(teamDir, os.ModePerm)
 		if err != nil {
 			ilog.ErrorLogger.Println("创建目录失败:", err.Error())
-			return
+			return err
 		}
 	}
 
 	fileName := fmt.Sprintf("%s/%s.rec", teamDir, playerName)
-	file, err := os.Create(fileName)
+	tmpName := fileName + ".tmp"
+	file, err := os.Create(tmpName)
 	if err != nil {
 		ilog.ErrorLogger.Println("文件创建失败:", err.Error())
-		return
+		return err
 	}
-	defer file.Close()
-
 	// step.8 tick count
-	var tickCount int32 = int32(len(PlayerFramesMap[playerName]))
+	var tickCount int32 = int32(len(frames))
 	WriteToBuf(playerName, tickCount)
 
 	// step.9 bookmark count
@@ -153,9 +195,20 @@ func WriteToRecFile(playerName string, roundNum int32, teamSide string) {
 
 	// 写入文件
 	_, writeErr := file.Write(bufMap[playerName].Bytes())
-	if writeErr != nil {
-		ilog.ErrorLogger.Printf("写入文件失败 [%s]: %s\n", fileName, writeErr.Error())
-		return
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		if writeErr != nil {
+			ilog.ErrorLogger.Printf("写入文件失败 [%s]: %s\n", fileName, writeErr.Error())
+		} else {
+			ilog.ErrorLogger.Printf("关闭文件失败 [%s]: %s\n", fileName, closeErr.Error())
+		}
+		os.Remove(tmpName)
+		return fmt.Errorf("write REC %s: write=%v close=%v", fileName, writeErr, closeErr)
+	}
+	if err := os.Rename(tmpName, fileName); err != nil {
+		ilog.ErrorLogger.Printf("提交 REC 文件失败 [%s]: %s\n", fileName, err.Error())
+		os.Remove(tmpName)
+		return err
 	}
 
 	// 清理内存
@@ -163,8 +216,9 @@ func WriteToRecFile(playerName string, roundNum int32, teamSide string) {
 
 	// 输出更简洁的日志
 	teamName := "T"
-	if teamSide == "ct" {
+	if strings.EqualFold(teamSide, "ct") {
 		teamName = "CT"
 	}
 	ilog.InfoLogger.Printf("    ✓ %s (%s) - %d 帧", playerName, teamName, tickCount)
+	return nil
 }

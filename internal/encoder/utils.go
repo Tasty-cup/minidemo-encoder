@@ -26,8 +26,8 @@ func PathExists(path string) (bool, error) {
 func WriteToBuf(key string, data interface{}) {
 	if bufMap[key] == nil {
 		bufMap[key] = new(bytes.Buffer)
-	} else {
-		binary.Write(bufMap[key], binary.LittleEndian, data)
-		// bufMap[key].Reset()
+	}
+	if err := binary.Write(bufMap[key], binary.LittleEndian, data); err != nil {
+		panic(err) // Never produce a successful REC from an unsupported data type.
 	}
 }

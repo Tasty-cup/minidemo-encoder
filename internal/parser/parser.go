@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -137,6 +138,9 @@ var (
 	allPlayersInfo   map[string]*PlayerInfo
 
 	buttonTickMap map[TickPlayer]int32
+	// A grenade weapon_fire event marks release, not an attack press.
+	// Reconstruct bounded input after frame interpolation.
+	grenadeFireEvidenceByPlayer map[string][]grenadeFireEvidence
 
 	playerLastScopedState map[uint64]bool
 
@@ -236,6 +240,7 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 			buttons := persistentButtons | eventButtons
 			interpFrame := encoder.FrameInfo{
 				SourceTick:        sourceTick,
+				SourcePosition:    sourcePosition,
 				PersistentButtons: persistentButtons,
 				ActualVelocity:    actualVelocity,
 				PredictedVelocity: predictedVelocity,
@@ -321,6 +326,7 @@ func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickra
 
 	boundary := encoder.FrameInfo{
 		SourceTick:        startTick,
+		SourcePosition:    float64(startTick),
 		PersistentButtons: persistentButtons,
 		ActualVelocity:    actualVelocity,
 		PredictedVelocity: predictedVelocity,
@@ -453,37 +459,74 @@ func isSniperRifle(weapon *common.Equipment) bool {
 	return false
 }
 
-// 主解析函数
-func Start(filePath string) {
+// Start preserves the former one-mode entry point for Go callers.
+func Start(filePath string) error {
+	return Run(filePath, Options{Mode: ModePreGame})
+}
+
+// StartWithOptions makes a complete and isolated pass for one bot_replay mode.
+func StartWithOptions(filePath string, opts Options) (runErr error) {
+	if opts.Mode != ModePreGame && opts.Mode != ModeFull {
+		return fmt.Errorf("StartWithOptions requires pregame or full, got %q", opts.Mode)
+	}
+	if opts.OutputRoot == "" {
+		opts.OutputRoot = "output"
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			ilog.ErrorLogger.Printf("解析过程发生严重错误: %v", r)
 			buf := make([]byte, 4096)
 			n := runtime.Stack(buf, false)
 			ilog.ErrorLogger.Printf("堆栈信息:\n%s", buf[:n])
+			runErr = fmt.Errorf("demo parsing panic: %v", r)
 		}
 	}()
 
 	iFile, err := os.Open(filePath)
-	checkError(err)
+	if err != nil {
+		return fmt.Errorf("open demo %q: %w", filePath, err)
+	}
 	defer iFile.Close()
 
 	iParser := dem.NewParser(iFile)
 	defer iParser.Close()
+	header, err := iParser.ParseHeader()
+	if err != nil {
+		return fmt.Errorf("parse demo header: %w", err)
+	}
 
 	demoFileName := filepath.Base(filePath)
 	demoName := strings.TrimSuffix(demoFileName, filepath.Ext(demoFileName))
-
-	outputBaseDir = filepath.Join("output", demoName)
-	err = os.MkdirAll(outputBaseDir, os.ModePerm)
-	if err != nil {
-		ilog.ErrorLogger.Printf("创建输出目录失败: %s\n", err.Error())
-		return
+	mapName := header.MapName
+	if opts.MapName != "" {
+		mapName = opts.MapName
 	}
-	removeRoundDirectories()
+	if mapName == "" {
+		return fmt.Errorf("demo header has no map name; pass -map")
+	}
 
+	stage, finalDir, err := stageModeOutput(opts.OutputRoot, opts.Mode, mapName, demoName)
+	if err != nil {
+		return fmt.Errorf("prepare output directory: %w", err)
+	}
+	defer os.RemoveAll(stage)
+	outputBaseDir = stage
+
+	if opts.Mode == ModePreGame {
+		recordMode = "late_start"
+	} else {
+		recordMode = "full"
+	}
+	encoder.Reset()
 	encoder.SetSaveDir(outputBaseDir)
-	ilog.InfoLogger.Printf("输出目录: %s", outputBaseDir)
+	frameRateDetected = false
+	detectedTickRate, detectedFrameRate, timeScaleFactor = 128, 128, 1
+	needInterpolation = false
+	playerLastZ = make(map[string]float32)
+	playerLastFrame = make(map[string]*PlayerLastFrame)
+	playerLastKeyframeTick = make(map[string]int)
+	bufWeaponMap = make(map[string]int32)
+	ilog.InfoLogger.Printf("转换模式=%s, 地图=%s, 输出目录=%s", opts.Mode, mapName, finalDir)
 
 	// 初始化全局变量
 	allRoundsFreezeInfo = make([]string, 0)
@@ -501,11 +544,16 @@ func Start(filePath string) {
 	allRoundsSpawns = make([]RoundSpawnData, 0)
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
+	purchaseObservation = make(map[uint64]purchaseObservationState)
+	moneySpendEvidenceByPlayer = make(map[uint64][]moneySpendEvidence)
+	recentInferredPurchases = make(map[rawPurchaseKey]inferredPurchaseEvidence)
+	pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
 	allPlayersInfo = make(map[string]*PlayerInfo)
 	playerInfoFirstRound = make(map[string]int)
 	allChatMessages = make([]ChatMessage, 0)
 	pendingFreezeRecords = make(map[int]pendingFreezeRecord)
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
+	grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
 	playerLastScopedState = make(map[uint64]bool)
 	recentPickups = make(map[TickPlayer]int)
 
@@ -513,10 +561,13 @@ func Start(filePath string) {
 		roundNum     = 0
 		currentRound *RoundInfo
 		roundDetect  = newRoundDetector()
+		phaseAudit   = newPhaseTracker(opts.Mode, mapName, demoName)
+		recErrors    []error
 	)
 
 	applyRoundDecision := func(decision roundStartDecision) {
 		if decision.ResetMatch {
+			phaseAudit.resetSession(decision.Reason)
 			ilog.WarningLogger.Printf("检测到比赛重启，清理此前候选/已确认回合: %s", decision.Reason)
 			resetDetectedMatchData()
 			currentRound = nil
@@ -524,10 +575,12 @@ func Start(filePath string) {
 			return
 		}
 		if decision.ConfirmRound > 0 {
+			phaseAudit.confirm(decision.ConfirmRound)
 			confirmRoundData(decision.ConfirmRound)
 			ilog.InfoLogger.Printf("确认正式回合 round%d", decision.ConfirmRound)
 		}
 		if decision.DiscardRound > 0 {
+			phaseAudit.discard(decision.DiscardRound, decision.Reason)
 			discardRoundData(decision.DiscardRound)
 			ilog.WarningLogger.Printf("丢弃未进入正式计分的候选回合 round%d: %s", decision.DiscardRound, decision.Reason)
 		}
@@ -540,12 +593,13 @@ func Start(filePath string) {
 	iParser.RegisterEventHandler(func(e events.FrameDone) {
 		defer func() {
 			if r := recover(); r != nil {
-				return
+				recErrors = append(recErrors, fmt.Errorf("FrameDone tick %d: %v", iParser.GameState().IngameTick(), r))
 			}
 		}()
 
 		gs := iParser.GameState()
 		currentTick := gs.IngameTick()
+		phaseAudit.observeWarmup(gs.IsWarmupPeriod(), currentTick)
 
 		if currentRound == nil {
 			return
@@ -563,14 +617,22 @@ func Start(filePath string) {
 		}
 
 		for _, player := range Players {
-			if player == nil || !player.IsAlive() {
+			if player == nil {
+				continue
+			}
+
+			inBuyWindow := currentRound.inFreezeTime || (currentRound.buyTimeEnd > 0 && currentTick <= currentRound.buyTimeEnd)
+			roundTime, liveTime := getRoundTimes(currentRound, currentTick, iParser.TickRate())
+			observePurchaseState(player, currentRound.roundNum, currentTick, roundTime, liveTime, inBuyWindow, currentRoundPurchases)
+
+			if !player.IsAlive() {
 				continue
 			}
 
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
-						return
+						recErrors = append(recErrors, fmt.Errorf("player frame tick %d: %v", currentTick, r))
 					}
 				}()
 
@@ -592,7 +654,9 @@ func Start(filePath string) {
 					playerLastScopedState[steamID] = currentScoped
 				}
 
-				parsePlayerFrame(player, addonButton, currentTick, iParser.TickRate(), currentRound.inFreezeTime)
+				if err := parsePlayerFrame(player, addonButton, currentTick, iParser.TickRate(), currentRound.inFreezeTime); err != nil {
+					recErrors = append(recErrors, err)
+				}
 			}()
 		}
 	})
@@ -614,25 +678,12 @@ func Start(filePath string) {
 		key := TickPlayer{currentTick, steamID}
 		recentPickups[key] = getWeaponSlot(e.Weapon.Type)
 
-		// 购买由原始 item_purchase 事件负责记录；ItemPickup 这里只判断地面拾取。
-		isPickup := weaponTracker.IsPickupFromGround(e.Weapon, steamID)
+		// The event proves an item was obtained, not that USE was pressed.
+		// Most CS:GO ground pickups are automatic. Keep ownership evidence
+		// without inventing input that could operate doors or bomb targets.
+		weaponTracker.IsPickupFromGround(e.Weapon, steamID)
 		if !weaponTracker.HasSeenWeapon(e.Weapon) {
 			weaponTracker.RegisterExistingWeapon(e.Weapon)
-		}
-
-		// late_start：只在 buyTimeEnd 期间补充缺失装备
-		if recordMode == "late_start" && currentRound != nil && !currentRound.inFreezeTime {
-			return
-		}
-
-		// 拾起USE键
-		if isPickup && e.Player.IsAlive() {
-			pickupKey := TickPlayer{currentTick, steamID}
-			if existingButtons, ok := buttonTickMap[pickupKey]; ok {
-				buttonTickMap[pickupKey] = existingButtons | IN_USE
-			} else {
-				buttonTickMap[pickupKey] = IN_USE
-			}
 		}
 	})
 
@@ -746,6 +797,7 @@ func Start(filePath string) {
 
 		switch e.Name {
 		case "item_purchase":
+			phaseAudit.purchase()
 			weaponValue, exists := e.Data["weapon"]
 			if !exists || weaponValue == nil {
 				return
@@ -758,23 +810,8 @@ func Start(filePath string) {
 			rememberRawPurchase(currentRound.roundNum, player, item, currentTick, roundTime, liveTime)
 			appendPurchaseRecord(currentRoundPurchases, player, item, ActionPurchase, roundTime)
 
-			// late_start 模式在冻结结束后仍可能发生合法购买，直接更新最终装备基础。
-			if recordMode == "late_start" && !currentRound.inFreezeTime && currentTick <= currentRound.buyTimeEnd {
-				var teamMap map[string]*PlayerPurchaseData
-				if player.Team == common.TeamTerrorists {
-					teamMap = currentRoundPurchases.T
-				} else if player.Team == common.TeamCounterTerrorists {
-					teamMap = currentRoundPurchases.CT
-				}
-				if teamMap != nil {
-					if playerData, exists := teamMap[player.Name]; exists {
-						processed, newInventory := processBuyTimeInventory(item, playerData.InitialInventory)
-						if processed {
-							playerData.InitialInventory = newInventory
-						}
-					}
-				}
-			}
+			// Preserve raw purchase events. In PreGame mode the initial inventory
+			// is the observed freeze-end snapshot, not a later purchase or donation.
 
 		case "item_remove":
 			itemValue, exists := e.Data["item"]
@@ -789,12 +826,17 @@ func Start(filePath string) {
 			before := len(allWeaponDrops)
 			recordRawWeaponDrop(currentRound.roundNum, player, item, currentTick, roundTime, liveTime, inBuyWindow)
 			if len(allWeaponDrops) > before && currentRound.inFreezeTime {
-				drop := allWeaponDrops[len(allWeaponDrops)-1]
-				action := ActionDrop
-				if drop.RecentPurchase {
-					action = ActionBuyDrop
+				drop := &allWeaponDrops[len(allWeaponDrops)-1]
+				switch drop.Detection {
+				case "right_click_buy_drop":
+					// 已由金钱扣款记录成 buy_dropped，避免重复追加。
+				case "direct_buy_drop_candidate":
+					// 有原始 item_purchase 的 Demo：将刚才的 purchased 改成 buy_dropped。
+					replaceRecentPurchaseWithBuyDrop(currentRoundPurchases, drop.Team, drop.PlayerName, item, drop.PurchaseTimeFromRoundStart)
+				default:
+					// 普通丢弃或“先买后手动丢”都保留真实丢弃时间。
+					appendPurchaseRecord(currentRoundPurchases, player, item, ActionDrop, roundTime)
 				}
-				appendPurchaseRecord(currentRoundPurchases, player, item, action, roundTime)
 			}
 
 		case "item_pickup":
@@ -806,7 +848,7 @@ func Start(filePath string) {
 			if item == "" {
 				return
 			}
-			wasPurchase, matchedDrop := recordRawWeaponPickup(player, item, currentTick, roundTime, liveTime)
+			wasPurchase, matchedDrop := recordRawWeaponPickup(player, item, currentRound.roundNum, currentTick, roundTime, liveTime)
 			if matchedDrop && !wasPurchase && currentRound.inFreezeTime {
 				appendPurchaseRecord(currentRoundPurchases, player, item, ActionPickup, roundTime)
 			}
@@ -815,6 +857,9 @@ func Start(filePath string) {
 
 	// WeaponFire
 	iParser.RegisterEventHandler(func(e events.WeaponFire) {
+		if currentRound != nil && e.Weapon != nil {
+			phaseAudit.fire(e.Weapon.Type)
+		}
 		gs := iParser.GameState()
 
 		if currentRound == nil || e.Shooter == nil {
@@ -823,6 +868,16 @@ func Start(filePath string) {
 
 		currentTick := gs.IngameTick()
 		steamID := e.Shooter.SteamID64
+		if e.Weapon != nil && isGrenadeType(e.Weapon.Type) {
+			id := int32(WeaponStr2ID(e.Weapon.String()))
+			// Demo Bots may all have SteamID64 == 0, but names have already
+			// been checked unique within a round for the REC encoder.
+			grenadeFireEvidenceByPlayer[e.Shooter.Name] = append(
+				grenadeFireEvidenceByPlayer[e.Shooter.Name],
+				grenadeFireEvidence{Tick: currentTick, WeaponID: id},
+			)
+			return
+		}
 		key := TickPlayer{currentTick, steamID}
 
 		if existingButtons, ok := buttonTickMap[key]; ok {
@@ -830,6 +885,29 @@ func Start(filePath string) {
 		} else {
 			buttonTickMap[key] = IN_ATTACK
 		}
+	})
+
+	// PlayerJump
+	iParser.RegisterEventHandler(func(e events.Kill) {
+		if currentRound != nil && e.Weapon != nil {
+			phaseAudit.kill(e.Weapon.Type)
+		}
+	})
+	iParser.RegisterEventHandler(func(e events.PlayerHurt) {
+		if currentRound != nil && e.Attacker != nil && e.Weapon != nil {
+			phaseAudit.hurt(e.Weapon.Type)
+		}
+	})
+	iParser.RegisterEventHandler(func(events.MatchStart) {
+		phaseAudit.matchStart(iParser.GameState().IngameTick())
+	})
+	iParser.RegisterEventHandler(func(e events.MatchStartedChanged) {
+		if e.NewIsStarted {
+			phaseAudit.matchStart(iParser.GameState().IngameTick())
+		}
+	})
+	iParser.RegisterEventHandler(func(e events.IsWarmupPeriodChanged) {
+		phaseAudit.observeWarmup(e.NewIsWarmupPeriod, iParser.GameState().IngameTick())
 	})
 
 	// PlayerJump
@@ -996,6 +1074,11 @@ func Start(filePath string) {
 
 	// 回合事件
 	startCandidateRound := func(gs dem.GameState, currentTick int, source string) bool {
+		phaseAudit.observeWarmup(gs.IsWarmupPeriod(), currentTick)
+		if gs.IsWarmupPeriod() {
+			ilog.InfoLogger.Printf("忽略热身阶段回合边界 (tick=%d)", currentTick)
+			return false
+		}
 		score := getTotalScore(gs)
 		decision := roundDetect.onRoundBoundary(score, currentTick)
 		applyRoundDecision(decision)
@@ -1004,6 +1087,7 @@ func Start(filePath string) {
 		}
 
 		roundNum = decision.LogicalRound
+		phaseAudit.begin(roundNum, currentTick)
 
 		ilog.InfoLogger.Printf("====================================")
 		ilog.InfoLogger.Printf("候选回合 %d 开始 [%s] (比分总和: %d)", roundNum, source, score)
@@ -1036,19 +1120,40 @@ func Start(filePath string) {
 		weaponTracker = NewWeaponTracker()
 		recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 		pendingWeaponDrops = make(map[string][]int)
+		purchaseObservation = make(map[uint64]purchaseObservationState)
+		moneySpendEvidenceByPlayer = make(map[uint64][]moneySpendEvidence)
+		recentInferredPurchases = make(map[rawPurchaseKey]inferredPurchaseEvidence)
+		pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
+		grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
 		pendingBombPlant = nil
 		playerLastScopedState = make(map[uint64]bool)
 
 		Players := getAllPlayers(gs)
+		seenNames := make(map[string]uint64, len(Players))
+		for _, player := range Players {
+			if player == nil {
+				continue
+			}
+			if previousID, exists := seenNames[player.Name]; exists {
+				recErrors = append(recErrors, fmt.Errorf(
+					"round %d contains duplicate replay name %q (SteamIDs %d and %d); cannot safely key REC by name",
+					roundNum, player.Name, previousID, player.SteamID64))
+			} else {
+				seenNames[player.Name] = player.SteamID64
+			}
+		}
 		for _, player := range Players {
 			if player != nil {
 				for _, weapon := range player.Weapons() {
 					weaponTracker.RegisterExistingWeapon(weapon)
 				}
-				parsePlayerInitFrame(player, currentTick)
+				if err := parsePlayerInitFrame(player, currentTick); err != nil {
+					recErrors = append(recErrors, err)
+				}
 				recordPlayerStartMoney(player, roundNum)
 				recordPlayerInfo(player, roundNum)
 				initializePlayerInRound(player, currentRoundPurchases)
+				initializePurchaseObservation(player, roundNum)
 			}
 		}
 
@@ -1110,6 +1215,9 @@ func Start(filePath string) {
 
 					// 裁剪帧数据
 					if trimFramesFromTick(player.Name, player.SteamID64, actualStartTick, iParser.TickRate()) {
+						if frames := encoder.PlayerFramesMap[player.Name]; len(frames) > 0 {
+							encoder.SetInitialFrame(player.Name, frames[0])
+						}
 						trimmedCount++
 					}
 
@@ -1122,9 +1230,13 @@ func Start(filePath string) {
 					}
 
 					if teamMap != nil {
+						var prior []PurchaseRecord
+						if old := teamMap[player.Name]; old != nil {
+							prior = old.Purchases
+						}
 						teamMap[player.Name] = &PlayerPurchaseData{
 							InitialInventory:      getFinalInventory(player),
-							Purchases:             []PurchaseRecord{},
+							Purchases:             prior,
 							FreezetimeEndGrenades: []string{},
 						}
 					}
@@ -1161,6 +1273,7 @@ func Start(filePath string) {
 		}
 
 		currentRound.roundEnd = currentTick
+		phaseAudit.end(currentTick)
 
 		if recordMode != "late_start" {
 			freezeDuration := getAdjustedTime(currentRound.freezetimeEnd-currentRound.freezetimeStart, iParser.TickRate())
@@ -1193,14 +1306,25 @@ func Start(filePath string) {
 					continue
 				}
 				interpolateFrames(player.Name, player.SteamID64, targetFrameRate, iParser.TickRate())
-				saveToRecFile(player, int32(currentRound.roundNum))
-				savedCount++
+				// Align the final encoded first frame with BOTH mode headers.
+				synchronizeRECHeader(player.Name)
+				for _, fire := range grenadeFireEvidenceByPlayer[player.Name] {
+					if !reconstructGrenadeThrow(encoder.PlayerFramesMap[player.Name], fire.Tick, fire.WeaponID, iParser.TickRate()) {
+						ilog.WarningLogger.Printf("cannot reconstruct selected grenade press/release (round=%d tick=%d)", currentRound.roundNum, fire.Tick)
+					}
+				}
+				if err := saveToRecFile(player, int32(currentRound.roundNum)); err != nil {
+					recErrors = append(recErrors, err)
+				} else {
+					savedCount++
+				}
 			}
 		}
 
 		ilog.InfoLogger.Printf("  已保存 %d 个玩家录像到: %s/round%d/", savedCount, outputBaseDir, currentRound.roundNum)
 
 		buttonTickMap = make(map[TickPlayer]int32, 1000)
+		grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
 		recentPickups = make(map[TickPlayer]int)
 
 		ilog.InfoLogger.Printf("  已清理按键映射和临时数据")
@@ -1276,11 +1400,30 @@ func Start(filePath string) {
 	})
 
 	err = iParser.ParseToEnd()
-	checkError(err)
+	if err != nil {
+		return fmt.Errorf("parse demo frames: %w", err)
+	}
+	if !frameRateDetected {
+		// Short or partial demos may never collect 500 frame samples.
+		// Save a clearly-labelled header estimate rather than omitting demo_info.
+		detectedTickRate = iParser.TickRate()
+		detectedFrameRate = header.FrameRate()
+		if detectedFrameRate <= 0 {
+			detectedFrameRate = detectedTickRate
+		}
+		if detectedTickRate > 0 {
+			timeScaleFactor = detectedFrameRate / detectedTickRate
+		}
+		saveDemoInfo()
+	}
 
 	finalState := iParser.GameState()
 	finalDecision := roundDetect.finalize(getTotalScore(finalState))
 	applyRoundDecision(finalDecision)
+	phaseAudit.finish(finalState.IngameTick())
+	if err := phaseAudit.save(outputBaseDir); err != nil {
+		return err
+	}
 
 	saveFreezeTimeInfo()
 
@@ -1307,9 +1450,7 @@ func Start(filePath string) {
 		ilog.ErrorLogger.Printf("保存购买数据失败: %s\n", err.Error())
 	} else {
 		ilog.InfoLogger.Printf("购买数据已保存到: %s/purchases.json (优化版)", outputBaseDir)
-		if recordMode != "late_start" {
-			ilog.InfoLogger.Printf("原始购买数据已保存到: %s/purchases_raw.json", outputBaseDir)
-		}
+		ilog.InfoLogger.Printf("原始购买数据已保存到: %s/purchases_raw.json", outputBaseDir)
 	}
 
 	ilog.InfoLogger.Println("\n开始保存金钱数据...")
@@ -1400,6 +1541,17 @@ func Start(filePath string) {
 		ilog.InfoLogger.Printf("出生点数据已保存到: %s/spawns.json", outputBaseDir)
 		ilog.InfoLogger.Printf("共记录 %d 个回合的出生点", len(allRoundsSpawns))
 	}
+	if len(recErrors) > 0 {
+		return errors.Join(recErrors...)
+	}
+	if err := validateModeOutput(stage, opts.Mode); err != nil {
+		return fmt.Errorf("incomplete %s output: %w", opts.Mode, err)
+	}
+	if err := commitModeOutput(stage, finalDir); err != nil {
+		return fmt.Errorf("publish %s output: %w", opts.Mode, err)
+	}
+	ilog.InfoLogger.Printf("模式 %s 已完成: %s", opts.Mode, finalDir)
+	return nil
 }
 
 func saveFreezeTimeInfo() {
