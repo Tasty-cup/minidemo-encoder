@@ -102,7 +102,7 @@ func TestGuiEmbeddedPageAndSecurity(t *testing.T) {
 	if got := page.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") {
 		t.Fatalf("security header missing: %s", got)
 	}
-	for _, asset := range []string{"/assets/app.css", "/assets/app.js"} {
+	for _, asset := range []string{"/assets/app.css", "/assets/app.js", "/favicon.ico"} {
 		r := request(s, http.MethodGet, asset, nil, "", "")
 		if r.Code != http.StatusOK || r.Body.Len() == 0 {
 			t.Errorf("%s not embedded", asset)

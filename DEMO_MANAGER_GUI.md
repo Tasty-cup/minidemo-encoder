@@ -10,6 +10,14 @@
 
 导航切换、按钮交互、选中录像、数据概览、加载指示、后台任务、通知和结束状态采用同一套轻量动画。应用会自动遵守 Windows/浏览器的 **减少动态效果**（`prefers-reduced-motion`）设置，关闭非必要动效并立即结束启动动画。所有动画、图标和样式都嵌入 EXE，不访问在线字体、CDN 或动画服务。
 
+### Windows 图标和快捷方式
+
+`DemoManager.exe` 已包含独立的黑白 DS Windows 应用图标和产品信息，图标支持 16–256 像素、随 EXE 分发，不依赖 Edge 图标。运行 `powershell -ExecutionPolicy Bypass -File scripts/install-app-shortcuts.ps1` 会创建桌面的 **Demo Studio** 快捷方式，并更新原有开始菜单 `DemoManager` 快捷方式，两者使用黑白 DS 图标。脚本仅在目标是本项目 EXE 时更新现有快捷方式，并在更新前备份。
+
+图标原始绘制脚本是 `scripts/generate_app_icon.py`（仅重新生成时需要 Pillow），输出 `cmd/demo-manager-gui/resources/demo-studio.ico` 和浏览器 `favicon.ico`。Windows PE 图标资源由 `cmd/demo-manager-gui/resources/demo-studio.rc` 用 `windres` 编译成同包的 `demo_studio_windows.syso`，编译后的资源已随项目提交，平时运行 `go build` 不要求 Python、Pillow 或风格生成工具。
+
+**窗口与任务栏注意**：当前界面仍通过 Microsoft Edge `--app` 窗口显示，Edge 有可能为正在运行的窗口显示自己的任务栏图标。EXE 和 Windows 桌面/开始菜单快捷方式已使用 DS 图标；若还想把任务栏运行图标也彻底与 Edge 分离，需要改为原生 WebView2 窗口承载，而不是只修改快捷方式。
+
 ## 功能
 
 - **Demo 素材库**：指定一次路径（可递归包含多级赛事文件夹），以后直接搜索、筛选并点击 Demo。
