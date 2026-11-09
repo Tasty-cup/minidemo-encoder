@@ -94,14 +94,14 @@ func radian2degree(radian float64) float64 {
 	return normalizeDegree(radian * 180 / Pi)
 }
 
-func worldVelocityToMoveInput(worldVelX, worldVelY, viewAngleY float64, persistentButtons int32) (moveForward, moveRight float32) {
+func worldVelocityToMoveInput(worldVelX, worldVelY, viewYawDegrees float64, persistentButtons int32) (moveForward, moveRight float32) {
 	velMag := math.Sqrt(worldVelX*worldVelX + worldVelY*worldVelY)
 
 	if velMag < 1.0 {
 		return 0, 0
 	}
 
-	angleRad := viewAngleY * Pi / 180.0
+	angleRad := viewYawDegrees * Pi / 180.0
 	sinAngle := math.Sin(angleRad)
 	cosAngle := math.Cos(angleRad)
 
@@ -195,8 +195,8 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 
 	vel := player.Velocity()
 	pos := player.Position()
-	viewAngleY := player.ViewDirectionY()
-	viewAngleX := player.ViewDirectionX()
+	viewAngleY := player.ViewDirectionY() // Pitch: ViewDirectionY in demoinfocs
+	viewAngleX := player.ViewDirectionX() // Yaw: ViewDirectionX in demoinfocs
 	if !encoder.HasPlayerHeader(playerName) {
 		// Late joins and recovery from missing RoundStart must still produce
 		// a complete REC header before any frame is serialized.
@@ -230,7 +230,7 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	moveForward, moveRight := worldVelocityToMoveInput(
 		float64(vel.X),
 		float64(vel.Y),
-		float64(viewAngleY),
+		float64(viewAngleX), // Input axes are relative to yaw, never pitch.
 		iFrameInfo.PersistentButtons,
 	)
 
@@ -297,7 +297,7 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	playerLastFrame[playerName] = &PlayerLastFrame{
 		Position:  currentPos,
 		Velocity:  currentVel,
-		ViewAngle: float64(viewAngleY),
+		ViewAngle: float64(viewAngleX),
 		Tick:      currentTick,
 	}
 

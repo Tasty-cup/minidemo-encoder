@@ -39,3 +39,26 @@ func TestWorldVelocityToMoveInputDirectionRemainsCorrect(t *testing.T) {
 		t.Fatalf("walking side direction changed: %.3f %.3f", fwd, side)
 	}
 }
+
+// demoinfocs defines ViewDirectionX as yaw and ViewDirectionY as pitch.
+// The replay angle array is [pitch, yaw]; movement input must use the
+// SECOND recorded angle. Mixing them sends bots in almost random directions.
+func TestWorldVelocityToMoveInputUsesDemoYawNotPitch(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		worldX, worldY, pitch, yaw float64
+		forward, right             float64
+	}{
+		{"north while looking north", 0, 250, 0, 90, 450, 0},
+		{"east while looking north", 250, 0, 30, 90, 0, 450},
+		{"west while looking south", -250, 0, 20, 180, 450, 0},
+		{"south while looking east", 0, -250, -40, 0, 0, 450},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fwd, side := worldVelocityToMoveInput(tc.worldX, tc.worldY, tc.yaw, 0)
+			if math.Abs(float64(fwd)-tc.forward) > 0.01 || math.Abs(float64(side)-tc.right) > 0.01 {
+				t.Fatalf("world=(%v,%v), pitch=%v yaw=%v got=(%v,%v) want=(%v,%v)", tc.worldX, tc.worldY, tc.pitch, tc.yaw, fwd, side, tc.forward, tc.right)
+			}
+		})
+	}
+}
