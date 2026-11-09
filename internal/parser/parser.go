@@ -266,9 +266,10 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 	// recordings that did not require an interpolation pass.
 	if needInterpolation {
 		adjustedPositions, adjustedInputs := stabilizeGOTVTrajectory(interpolated, tickrate)
-		if adjustedPositions > 0 {
-			ilog.InfoLogger.Printf("GOTV trajectory stabilized %s: positions=%d inputs=%d",
-				playerName, adjustedPositions, adjustedInputs)
+		removedSnapshots := compactRedundantGOTVKeyframes(interpolated, tickrate)
+		if adjustedPositions > 0 || removedSnapshots > 0 {
+			ilog.InfoLogger.Printf("GOTV REC replay motion optimized %s: positions=%d inputs=%d duplicate_keyframes_removed=%d",
+				playerName, adjustedPositions, adjustedInputs, removedSnapshots)
 		}
 	}
 	encoder.PlayerFramesMap[playerName] = interpolated

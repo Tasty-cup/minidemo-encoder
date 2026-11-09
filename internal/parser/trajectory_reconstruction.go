@@ -177,3 +177,58 @@ func frameSourcePosition(frame encoder.FrameInfo) float64 {
 	}
 	return float64(frame.SourceTick)
 }
+
+// compactRedundantGOTVKeyframes trims optional 24-byte teleport payloads that
+// are *exact copies* of their REC frame's own origin and velocity. Our BotMimic
+// already evaluates the primary frame origin and corrects drift on EVERY tick,
+// so processing a duplicate origin/velocity pair first adds only a lookup and
+// another correction check. Do not alter native-rate recordings or semantic
+// keyframes: retain recovery anchors at least twice per second plus all event,
+// jump, teleport and nonidentical payload frames for safety and portability.
+func compactRedundantGOTVKeyframes(frames []encoder.FrameInfo, sourceTickRate float64) int {
+	if len(frames) < 3 || sourceTickRate <= 0 {
+		return 0
+	}
+	const redundantFlags = encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY
+	const criticalButtons = IN_ATTACK | IN_ATTACK2 | IN_JUMP | IN_USE | IN_RELOAD | IN_DROP
+	const largeStep = 6.0
+	keepInterval := sourceTickRate / 2.0
+	lastAnchor := frameSourcePosition(frames[0])
+	removed := 0
+	for i := 1; i+1 < len(frames); i++ {
+		frame := &frames[i]
+		sourceTime := frameSourcePosition(*frame)
+		if frame.AdditionalFields != redundantFlags ||
+			frame.AtOrigin != frame.Origin ||
+			frame.AtVelocity != frame.ActualVelocity {
+			if frame.AdditionalFields != 0 {
+				lastAnchor = sourceTime
+			}
+			continue
+		}
+		// Keep the historical keyframe whenever it may have gameplay meaning
+		// or the new primary origin could imply a real teleport.
+		if frame.PlayerButtons&criticalButtons != 0 ||
+			frame.PlayerImpulse != 0 ||
+			frame.CSWeaponID != int32(CSWeapon_NONE) ||
+			sourceTime <= lastAnchor ||
+			sourceTime-lastAnchor >= keepInterval ||
+			frame3DDistance(frame.Origin, frames[i-1].Origin) > largeStep ||
+			frame3DDistance(frames[i+1].Origin, frame.Origin) > largeStep {
+			lastAnchor = sourceTime
+			continue
+		}
+		frame.AdditionalFields = 0
+		frame.AtOrigin = [3]float32{}
+		frame.AtVelocity = [3]float32{}
+		removed++
+	}
+	return removed
+}
+
+func frame3DDistance(a, b [3]float32) float64 {
+	dx := float64(a[0]) - float64(b[0])
+	dy := float64(a[1]) - float64(b[1])
+	dz := float64(a[2]) - float64(b[2])
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
+}

@@ -149,3 +149,149 @@ func TestInterpolateFramesUsesStabilizationOnlyForUpsampledGOTV(t *testing.T) {
 		t.Fatalf("interpolated GOTV should be smoothed, native-rate must remain unchanged: %v <= %v", newX, oldX)
 	}
 }
+
+func TestCompactRedundantGOTVKeyframesRetainsPeriodicRecoveryAnchors(t *testing.T) {
+	const count = 130
+	frames := make([]encoder.FrameInfo, count)
+	for i := range frames {
+		frames[i] = encoder.FrameInfo{
+			SourceTick: 100 + i, SourcePosition: float64(100 + i),
+			Origin:           [3]float32{float32(i), 0, 0},
+			ActualVelocity:   [3]float32{128, 0, 0},
+			AdditionalFields: encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY,
+		}
+		frames[i].AtOrigin = frames[i].Origin
+		frames[i].AtVelocity = frames[i].ActualVelocity
+	}
+	original := append([]encoder.FrameInfo(nil), frames...)
+	removed := compactRedundantGOTVKeyframes(frames, 128)
+	if removed != count-4 {
+		t.Fatalf("expected first, half-second and final anchors, got removed=%d", removed)
+	}
+	for i := range frames {
+		if frames[i].Origin != original[i].Origin ||
+			frames[i].ActualVelocity != original[i].ActualVelocity ||
+			frames[i].SourcePosition != original[i].SourcePosition {
+			t.Fatalf("main kinematic frame was altered at index %d", i)
+		}
+		expected := i == 0 || i == 64 || i == 128 || i == 129
+		if present := frames[i].AdditionalFields != 0; present != expected {
+			t.Fatalf("unexpected optional keyframe at index %d, present=%v expected=%v", i, present, expected)
+		}
+	}
+}
+
+func TestCompactRedundantGOTVKeyframesRetainsEventsAndRealTeleport(t *testing.T) {
+	frames := make([]encoder.FrameInfo, 30)
+	for i := range frames {
+		frames[i] = encoder.FrameInfo{
+			SourceTick: 100 + i, SourcePosition: float64(100 + i),
+			Origin:           [3]float32{float32(i), 0, 0},
+			ActualVelocity:   [3]float32{128, 0, 0},
+			AdditionalFields: encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY,
+		}
+		frames[i].AtOrigin = frames[i].Origin
+		frames[i].AtVelocity = frames[i].ActualVelocity
+	}
+	frames[5].PlayerButtons = IN_ATTACK
+	frames[8].PlayerButtons = IN_JUMP
+	frames[11].PlayerButtons = IN_USE
+	frames[14].PlayerButtons = IN_RELOAD
+	frames[17].CSWeaponID = int32(CSWeapon_AK47)
+	// Simulate a true map teleport: the guard must preserve both neighboring
+	// anchors instead of accidentally hiding an abrupt correction.
+	for i := 20; i < len(frames); i++ {
+		frames[i].Origin[0] += 100
+		frames[i].AtOrigin = frames[i].Origin
+	}
+	// Nonidentical explicit velocity is not a duplicate even if origin matches.
+	frames[23].AtVelocity[0] = 172
+	before := append([]encoder.FrameInfo(nil), frames...)
+	removed := compactRedundantGOTVKeyframes(frames, 128)
+	if removed == 0 {
+		t.Fatal("expected ordinary redundant snapshots to be removed")
+	}
+	for _, i := range []int{0, 5, 8, 11, 14, 17, 19, 20, 23, 29} {
+		if frames[i].AdditionalFields != encoder.FIELDS_ORIGIN|encoder.FIELDS_VELOCITY {
+			t.Fatalf("meaningful keyframe %d unexpectedly dropped", i)
+		}
+	}
+	for i := range frames {
+		if frames[i].Origin != before[i].Origin || frames[i].ActualVelocity != before[i].ActualVelocity ||
+			frames[i].PlayerButtons != before[i].PlayerButtons ||
+			frames[i].CSWeaponID != before[i].CSWeaponID {
+			t.Fatalf("primary REC gameplay fields changed at %d", i)
+		}
+	}
+}
+
+func TestCompactRedundantGOTVKeyframesNeverDropsDifferentOrAngularPayload(t *testing.T) {
+	frames := make([]encoder.FrameInfo, 5)
+	for i := range frames {
+		frames[i].SourceTick = 100 + i
+		frames[i].AdditionalFields = encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY
+		frames[i].Origin = [3]float32{float32(i), 0, 0}
+		frames[i].ActualVelocity = [3]float32{128, 0, 0}
+		frames[i].AtOrigin = frames[i].Origin
+		frames[i].AtVelocity = frames[i].ActualVelocity
+	}
+	frames[1].AtOrigin[0] += 1
+	frames[2].AtVelocity[1] = 12
+	frames[3].AdditionalFields |= encoder.FIELDS_ANGLES
+	frames[3].AtAngles = [3]float32{10, 20, 0}
+	before := append([]encoder.FrameInfo(nil), frames...)
+	removed := compactRedundantGOTVKeyframes(frames, 128)
+	if removed != 0 {
+		t.Fatalf("must preserve non-identical keyframes and angular payloads, removed=%d", removed)
+	}
+	for i := range frames {
+		if frames[i] != before[i] {
+			t.Fatalf("semantic payload %d changed", i)
+		}
+	}
+}
+
+func TestCompactGOTVDoesNotRunForNativeRateFrames(t *testing.T) {
+	const name = "native-keyframe-compat"
+	originalNeed := needInterpolation
+	originalButtons := buttonTickMap
+	defer func() {
+		needInterpolation = originalNeed
+		buttonTickMap = originalButtons
+		delete(encoder.PlayerFramesMap, name)
+	}()
+	buttonTickMap = map[TickPlayer]int32{}
+	makeFrames := func() {
+		frames := make([]encoder.FrameInfo, 9)
+		for i := range frames {
+			frames[i] = encoder.FrameInfo{
+				SourceTick: 100 + i, SourcePosition: float64(100 + i),
+				Origin: [3]float32{float32(i), 0, 0}, ActualVelocity: [3]float32{128, 0, 0},
+				AdditionalFields: encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY,
+			}
+			frames[i].AtOrigin = frames[i].Origin
+			frames[i].AtVelocity = frames[i].ActualVelocity
+		}
+		encoder.PlayerFramesMap[name] = frames
+	}
+	makeFrames()
+	needInterpolation = false
+	interpolateFrames(name, 123, 128, 128)
+	for i, f := range encoder.PlayerFramesMap[name] {
+		if f.AdditionalFields != encoder.FIELDS_ORIGIN|encoder.FIELDS_VELOCITY {
+			t.Fatalf("native frame %d lost keyframe", i)
+		}
+	}
+	makeFrames()
+	needInterpolation = true
+	interpolateFrames(name, 123, 128, 128)
+	gotRemoved := 0
+	for _, f := range encoder.PlayerFramesMap[name] {
+		if f.AdditionalFields == 0 {
+			gotRemoved++
+		}
+	}
+	if gotRemoved < 3 {
+		t.Fatalf("GOTV-only compaction did not remove duplicate keyframes, removed=%d", gotRemoved)
+	}
+}
