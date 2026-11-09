@@ -94,7 +94,7 @@ func radian2degree(radian float64) float64 {
 	return normalizeDegree(radian * 180 / Pi)
 }
 
-func worldVelocityToMoveInput(worldVelX, worldVelY, viewAngleY float64) (moveForward, moveRight float32) {
+func worldVelocityToMoveInput(worldVelX, worldVelY, viewAngleY float64, persistentButtons int32) (moveForward, moveRight float32) {
 	velMag := math.Sqrt(worldVelX*worldVelX + worldVelY*worldVelY)
 
 	if velMag < 1.0 {
@@ -108,9 +108,20 @@ func worldVelocityToMoveInput(worldVelX, worldVelY, viewAngleY float64) (moveFor
 	relForward := worldVelX*cosAngle + worldVelY*sinAngle
 	relRight := -worldVelX*sinAngle + worldVelY*cosAngle
 
-	const MAX_GROUND_SPEED = 250.0
-
-	inputMagnitude := math.Min(velMag/MAX_GROUND_SPEED, 1.0) * MaxMoveSpeed
+	// The observed world velocity is already reduced by CS:GO walk/crouch
+	// movement caps. Dividing it by the 250 u/s running reference once more
+	// underdrives the replay usercmd, causing periodic hard position rewinds.
+	// Keep the ordinary-movement calibration unchanged to limit regressions.
+	const runningReference = 250.0
+	const walkingReference = 115.0
+	const crouchingReference = 85.0
+	referenceSpeed := runningReference
+	if persistentButtons&IN_DUCK != 0 {
+		referenceSpeed = crouchingReference
+	} else if persistentButtons&IN_SPEED != 0 {
+		referenceSpeed = walkingReference
+	}
+	inputMagnitude := math.Min(velMag/referenceSpeed, 1.0) * MaxMoveSpeed
 
 	dirMag := math.Sqrt(relForward*relForward + relRight*relRight)
 	if dirMag > 0.01 {
@@ -212,11 +223,15 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	playerLastZ[playerName] = float32(pos.Z)
 	currentVel[2] = iFrameInfo.ActualVelocity[2]
 
+	// Preserve the actual player input mode when converting measured world
+	// velocity back into a Source usercmd movement axis.
+	iFrameInfo.PersistentButtons = PersistentButtonConvert(player)
 	// PredictedVelocity: 输入向量
 	moveForward, moveRight := worldVelocityToMoveInput(
 		float64(vel.X),
 		float64(vel.Y),
 		float64(viewAngleY),
+		iFrameInfo.PersistentButtons,
 	)
 
 	iFrameInfo.PredictedVelocity[0] = moveForward
@@ -238,7 +253,6 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	iFrameInfo.PlayerImpulse = 0
 	iFrameInfo.PlayerSeed = 0
 	iFrameInfo.PlayerSubtype = 0
-	iFrameInfo.PersistentButtons = PersistentButtonConvert(player)
 	iFrameInfo.PlayerButtons = iFrameInfo.PersistentButtons | addonButton
 
 	// 武器编码
