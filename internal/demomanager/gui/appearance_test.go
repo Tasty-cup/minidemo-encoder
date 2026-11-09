@@ -56,7 +56,6 @@ func TestSplashAndReducedMotionContract(t *testing.T) {
 		{"HTML", markup, `aria-live="polite"`},
 		{"CSS", style, "@media (prefers-reduced-motion: reduce)"},
 		{"CSS", style, ".splash.is-leaving"},
-		{"CSS", style, ".screen.screen-reveal"},
 		{"CSS", style, ".progress-track.indeterminate"},
 		{"JavaScript", script, `matchMedia("(prefers-reduced-motion: reduce)")`},
 		{"JavaScript", script, `event.key === "Escape"`},
@@ -119,9 +118,49 @@ func TestExplorerShortcutsAndReadableTypography(t *testing.T) {
 		!strings.Contains(style, `"Segoe UI", "Microsoft YaHei UI"`) {
 		t.Fatal("font clarity defaults regressed")
 	}
-	for _, motion := range []string{"@keyframes screen-in { from { opacity: 0; }", "@keyframes panel-in { from { opacity: 0; }"} {
+	for _, motion := range []string{"@keyframes panel-in { from { opacity: 0; }"} {
 		if !strings.Contains(style, motion) {
 			t.Errorf("text-bearing animation regressed to scaled layers: %s", motion)
 		}
+	}
+}
+
+func TestNavigationKeepsPagesVisibleAndRecProtectionIsExposed(t *testing.T) {
+	html, err := assets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := assets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := assets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	style, script := string(css), string(js)
+	if strings.Contains(style, ".screen.screen-reveal") || strings.Contains(script, "revealScreen(") {
+		t.Fatal("navigation must not fade the whole work area on every tab switch")
+	}
+	for _, contract := range []string{
+		"demoViews: {",
+		"cached.items !== null",
+		"if (cache.items === null)",
+		"if (!app.voicesRendered)",
+		"if (!app.installedRendered)",
+		"data-rec-scope=",
+		"data-rec-readonly=",
+		"api(\"/api/rec-protection\", \"POST\", req)",
+	} {
+		if !strings.Contains(script, contract) {
+			t.Errorf("missing stable navigation/REC UI contract: %s", contract)
+		}
+	}
+	if !strings.Contains(string(html), "data-rec-scope=\"all-parsed\"") {
+		t.Error("settings page lost the all-parsed REC read-only controls")
+	}
+	if strings.Contains(style, ".voice-card:nth-child(2) { animation") ||
+		strings.Contains(style, ".stat:nth-child(2) { animation") {
+		t.Error("repeated card entrances cause the right side to blink again")
 	}
 }

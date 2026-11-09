@@ -160,6 +160,13 @@
             <div class="settings-save"><button type="submit" class="btn btn-primary btn-large" id="saveSettings">保存设置</button><span id="saveHint">设置仅保存在本机。</span></div>
           </div>
         </form>
+        <div class="rec-global-panel">
+          <div><h2>解析后 REC 文件只读保护</h2><p>只处理解析输出目录中 full / pregame 的 .rec 文件。可以批量设为只读，或者恢复可写；JSON、Demo、WAV 不受影响。</p></div>
+          <div class="record-actions">
+            <button type="button" class="btn btn-primary btn-small" data-rec-scope="all-parsed" data-rec-readonly="true">全部解析 REC 设为只读</button>
+            <button type="button" class="btn btn-subtle btn-small" data-rec-scope="all-parsed" data-rec-readonly="false">全部解析 REC 恢复可写</button>
+          </div>
+        </div>
         <div class="danger-note"><strong>安全保证</strong>　安装 Bot Replay 回放不会覆盖已有预设；卸载前核验文件哈希，原始 Demo 和解析结果始终保留。</div>
       </section>
     </main>

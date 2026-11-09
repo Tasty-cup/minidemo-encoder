@@ -228,6 +228,11 @@ func copyReplayFiles(source, staging string, files []ReplayFile) error {
 		if err != nil {
 			return err
 		}
+		srcInfo, err := src.Stat()
+		if err != nil {
+			src.Close()
+			return err
+		}
 		dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 		if err != nil {
 			src.Close()
@@ -247,6 +252,13 @@ func copyReplayFiles(source, staging string, files []ReplayFile) error {
 		}
 		if n != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
 			return fmt.Errorf("source file changed during deployment: %s", f.Relative)
+		}
+		// A protected source REC must stay protected in the game installation.
+		// The staging file remains writable until its copy and hash complete.
+		if strings.EqualFold(filepath.Ext(f.Relative), ".rec") && srcInfo.Mode().Perm()&0222 == 0 {
+			if err := os.Chmod(target, 0444); err != nil {
+				return fmt.Errorf("preserve REC read-only attribute %s: %w", f.Relative, err)
+			}
 		}
 	}
 	return nil
@@ -292,7 +304,7 @@ func (c *Config) InstallReplay(demoPath string, mode parser.PlaybackMode, config
 	defer func() {
 		for _, stage := range staged {
 			if stage != "" {
-				_ = os.RemoveAll(stage)
+				_ = removeOwnedReplayTree(stage)
 			}
 		}
 	}()
@@ -310,7 +322,7 @@ func (c *Config) InstallReplay(demoPath string, mode parser.PlaybackMode, config
 	var published []string
 	rollback := func() {
 		for _, path := range published {
-			_ = os.RemoveAll(path)
+			_ = removeOwnedReplayTree(path)
 		}
 	}
 	for i, s := range sources {
@@ -472,7 +484,7 @@ func (c *Config) UninstallReplay(destination, configPath string) error {
 		}
 		return fmt.Errorf("settings save failed, removal rolled back: %w", err)
 	}
-	if err := os.RemoveAll(trash); err != nil {
+	if err := removeOwnedReplayTree(trash); err != nil {
 		return fmt.Errorf("removed from Bot Replay but could not clear temporary folder %s: %w", trash, err)
 	}
 	return nil

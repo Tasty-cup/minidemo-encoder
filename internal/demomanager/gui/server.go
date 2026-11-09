@@ -133,6 +133,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("/api/exports", s.api(s.exports))
 	mux.HandleFunc("/api/installed", s.api(s.installed))
 	mux.HandleFunc("/api/replay-plan", s.api(s.replayPlan))
+	mux.HandleFunc("/api/rec-protection", s.api(s.recProtection))
 	mux.HandleFunc("/api/settings", s.api(s.settings))
 	mux.HandleFunc("/api/pick-folder", s.api(s.pickFolder))
 	mux.HandleFunc("/api/explorer", s.api(s.revealInExplorer))

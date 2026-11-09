@@ -5,7 +5,16 @@ const el = id => document.getElementById(id);
 const app = {
   view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0,
   job: null, refreshTimer: null, notifiedJob: "", installMode: "all",
-  replayPlan: null, replayPlanPath: "", replayPlanError: "", planSeq: 0
+  replayPlan: null, replayPlanPath: "", replayPlanError: "", planSeq: 0,
+  recStatus: null, recStatusError: "",
+  viewInitialized: false,
+  demoViews: {
+    library: { items: null, selected: "", page: 0, query: "", filter: "all", stale: false },
+    game: { items: null, selected: "", page: 0, query: "", filter: "all", stale: false }
+  },
+  voicesLoaded: false, installedLoaded: false,
+  voicesRendered: false, installedRendered: false,
+  voiceSeq: 0, installedSeq: 0
 };
 const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const startup = { started: performance.now(), dismissed: false };
@@ -98,24 +107,25 @@ function showWorkspace() {
     Math.max(0, 1450 - (performance.now() - startup.started));
   setTimeout(dismissSplash, remaining);
 }
-function revealScreen(element) {
-  if (motionReduced.matches || !element) return;
-  element.classList.remove("screen-reveal");
-  requestAnimationFrame(() => {
-    if (element.classList.contains("hidden")) return;
-    element.classList.add("screen-reveal");
-    element.addEventListener("animationend", event => {
-      if (event.target === element) element.classList.remove("screen-reveal");
-    }, { once: true });
-  });
-}
 function setView(name) {
-  if (!titles[name]) return;
+  if (!titles[name] || (app.viewInitialized && app.view === name)) return;
+  if (app.viewInitialized && (app.view === "library" || app.view === "game")) {
+    const previous = app.demoViews[app.view];
+    previous.selected = app.selected;
+    previous.page = app.page;
+    previous.query = el("searchInput").value;
+    previous.filter = el("voiceFilter").value;
+    // Any in-flight scan belongs to the page we are leaving.
+    app.loadSeq++;
+  }
   app.view = name;
+  app.viewInitialized = true;
   app.planSeq++;
   app.replayPlan = null;
   app.replayPlanPath = "";
   app.replayPlanError = "";
+  app.recStatus = null;
+  app.recStatusError = "";
   el("breadTitle").textContent = titles[name];
   document.querySelectorAll("[data-view]").forEach(button => {
     const active = button.dataset.view === name;
@@ -133,9 +143,6 @@ function setView(name) {
   topFolder.dataset.explorerKind = rootKind;
   topFolder.disabled = !rootKind || !(app.config?.[rootKind === "game" ? "game_dir" :
     rootKind === "library" ? "library_dir" : "output_dir"]);
-  const viewId = name === "library" || name === "game" ? "demoView" : name + "View";
-  revealScreen(el(viewId));
-
   if (name === "library" || name === "game") {
     const library = name === "library";
     el("demoEyebrow").textContent = library ? "01 / LIBRARY · YOUR DEMOS" : "02 / GAME · INSTALLED DEMOS";
@@ -146,17 +153,20 @@ function setView(name) {
     const directory = library ? app.config?.library_dir : app.config?.game_dir;
     el("topPath").textContent = directory || "尚未配置目录";
     el("topPath").title = directory || "";
-    el("searchInput").value = "";
-    el("voiceFilter").value = "all";
-    app.page = 0;
-    app.selected = "";
-    loadDemos();
+    const cached = app.demoViews[name];
+    app.items = cached.items || [];
+    app.selected = cached.selected;
+    app.page = cached.page;
+    el("searchInput").value = cached.query;
+    el("voiceFilter").value = cached.filter;
+    if (cached.items !== null) renderDemos();
+    if (cached.items === null || cached.stale) loadDemos(true);
   } else if (name === "installed") {
     el("topPath").textContent = app.config?.game_dir || "尚未选择游戏目录";
-    loadInstalled();
+    if (!app.installedLoaded) loadInstalled();
   } else if (name === "voice") {
     el("topPath").textContent = app.config?.output_dir || "";
-    loadVoices();
+    if (!app.voicesLoaded) loadVoices();
   } else {
     el("topPath").textContent = "设置仅保存在本地";
     fillSettings();
@@ -177,11 +187,18 @@ async function loadDemos(keepSelection = false) {
   const view = app.view;
   if (view !== "game" && view !== "library") return;
   const seq = ++app.loadSeq;
-  el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell is-loading">正在扫描目录列表…</td></tr>';
+  const cache = app.demoViews[view];
+  // Only show the loading placeholder for a page that has never loaded.
+  // Returning to a visited page or refreshing it must not wipe its rows.
+  if (cache.items === null) {
+    el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell is-loading">正在扫描目录列表…</td></tr>';
+  }
   try {
     const result = await api("/api/demos?scope=" + view);
     if (seq !== app.loadSeq || app.view !== view) return;
     app.items = result.items || [];
+    cache.items = app.items;
+    cache.stale = false;
     if (!keepSelection || !app.items.find(item => item.path === app.selected)) app.selected = "";
     if (!result.configured) {
       el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell">尚未设置目录。点击右上角“设置目录”开始使用。</td></tr>';
@@ -190,9 +207,11 @@ async function loadDemos(keepSelection = false) {
     else el("gameNavCount").textContent = app.items.length;
     renderDemos();
   } catch (e) {
-    if (seq !== app.loadSeq) return;
-    app.items = [];
-    renderDemos();
+    if (seq !== app.loadSeq || app.view !== view) return;
+    if (cache.items === null) {
+      app.items = [];
+      renderDemos();
+    }
     toast("读取列表失败：" + e.message, true);
   }
 }
@@ -214,9 +233,6 @@ function updateMetric(id, value) {
   const target = el(id);
   if (target.textContent === String(value)) return;
   target.textContent = value;
-  if (motionReduced.matches) return;
-  target.classList.remove("metric-pop");
-  requestAnimationFrame(() => target.classList.add("metric-pop"));
 }
 function renderDemos() {
   updateMetric("statFiles", app.items.length);
@@ -250,6 +266,89 @@ function detailPair(label, value) { return '<div class="detail-row"><span>' + es
 
 function selectedReplayModes(plan) {
   return (plan?.modes || []).filter(entry => app.installMode === "all" || app.installMode === entry.mode);
+}
+function recProtectionButtons(scope, path, mode, total, protectedCount) {
+  const known = total >= 0 && protectedCount >= 0;
+  const common = ' data-rec-scope="' + scope + '" data-rec-path="' +
+    escapeHTML(path) + '" data-rec-mode="' + escapeHTML(mode || "") + '"';
+  return '<div class="rec-protection-actions">' +
+    '<button type="button" class="btn btn-subtle btn-small"' + common +
+    ' data-rec-readonly="true"' + (known && (total === protectedCount || total === 0) ? ' disabled' : '') +
+    '>设为只读</button>' +
+    '<button type="button" class="btn btn-subtle btn-small"' + common +
+    ' data-rec-readonly="false"' + (known && protectedCount === 0 ? ' disabled' : '') +
+    '>恢复可写</button></div>';
+}
+function installedRecControls(path) {
+  return '<div class="rec-installed-controls">' +
+    '<div class="rec-file-status">REC 属性：尚未检查</div>' +
+    '<button type="button" class="btn btn-subtle btn-small" data-rec-inspect="installed" data-rec-path="' +
+    escapeHTML(path) + '">检查 REC 状态</button>' +
+    recProtectionButtons("installed", path, "", -1, -1) + '</div>';
+}
+function updateInstalledRecStatus(button, state) {
+  const card = button.closest(".voice-card");
+  if (!card) return;
+  const summary = state.groups?.[0];
+  if (!summary) return;
+  const label = card.querySelector(".rec-file-status");
+  if (label) label.textContent = "REC 只读：" + summary.read_only + " / " + summary.total + " 个";
+  card.querySelectorAll("[data-rec-readonly]").forEach(control => {
+    control.disabled = control.dataset.recReadonly === "true" ?
+      summary.total === 0 || summary.read_only === summary.total : summary.read_only === 0;
+  });
+}
+async function inspectRecProtection(button) {
+  if (app.recBusy) return;
+  const path = button.dataset.recPath;
+  button.disabled = true;
+  try {
+    const result = await api("/api/rec-protection?scope=installed&path=" + encodeURIComponent(path));
+    updateInstalledRecStatus(button, result);
+  } catch (error) {
+    toast("检查 REC 属性失败：" + error.message, true);
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+async function changeRecProtection(button) {
+  if (app.recBusy || app.job?.state === "running") {
+    toast("当前已有文件操作，请完成后再修改 REC 属性", true);
+    return;
+  }
+  const req = {
+    scope: button.dataset.recScope,
+    path: button.dataset.recPath || "",
+    mode: button.dataset.recMode || "",
+    read_only: button.dataset.recReadonly === "true"
+  };
+  if (req.scope === "all-parsed" && !window.confirm(
+    "确定要将整个解析输出目录内 full / pregame 的所有 REC " +
+    (req.read_only ? "设为只读" : "恢复可写") + "吗？\n只修改 .rec 属性，不会修改 Demo、JSON 或 WAV。")) return;
+  const card = button.closest(".voice-card");
+  app.recBusy = true;
+  button.disabled = true;
+  let completed = false;
+  try {
+    const result = await api("/api/rec-protection", "POST", req);
+    completed = true;
+    toast((req.read_only ? "REC 已设为只读" : "REC 已恢复可写") +
+      "：" + result.changed + " / " + result.total + " 个文件更新");
+    if (req.scope === "parsed" && app.view === "library" && app.selected === req.path) {
+      const state = await api("/api/rec-protection?scope=parsed&mode=all&path=" + encodeURIComponent(req.path));
+      app.recStatus = state;
+      app.recStatusError = "";
+      renderReplayPlan();
+    } else if (req.scope === "installed" && card) {
+      const state = await api("/api/rec-protection?scope=installed&path=" + encodeURIComponent(req.path));
+      if (card.isConnected) updateInstalledRecStatus(button, state);
+    }
+  } catch (error) {
+    toast("REC 属性操作失败：" + error.message, true);
+  } finally {
+    app.recBusy = false;
+    if (button.isConnected && (req.scope === "all-parsed" || !completed)) button.disabled = false;
+  }
 }
 function renderReplayPlan() {
   const host = el("replayPlan");
@@ -290,8 +389,20 @@ function renderReplayPlan() {
       escapeHTML(row.destination) + '</div>' +
       (row.output_ready ?
         '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="parsed" data-scope="library" data-path="' +
-        escapeHTML(app.selected) + '" data-mode="' + escapeHTML(row.mode) + '">▤ 查看本地解析文件</button>' : '')
+        escapeHTML(app.selected) + '" data-mode="' + escapeHTML(row.mode) + '">▤ 查看本地解析文件</button>' +
+        (app.recStatus?.groups?.find(x => x.mode === row.mode)?.exists ?
+          (() => {
+            const status = app.recStatus.groups.find(x => x.mode === row.mode);
+            return '<div class="rec-file-status">REC 只读：' + status.read_only + ' / ' +
+              status.total + ' 个</div>' +
+              recProtectionButtons("parsed", app.selected, row.mode, status.total, status.read_only);
+          })() :
+          '<div class="rec-file-status">' + escapeHTML(app.recStatusError ||
+            "正在检查 REC 只读状态…") + '</div>') : '')
     ).join("") +
+    (app.installMode === "all" && rows.some(row => row.output_ready) ?
+      '<div class="rec-all-actions"><span>当前 Demo 的 full + pregame</span>' +
+      recProtectionButtons("parsed", app.selected, "all", -1, -1) + '</div>' : '') +
     (hasExisting ? '<p class="install-notice">已存在的模式会保留原文件，不会被新解析覆盖。需要更新旧预设时请先到安装管理页面处理。</p>' : '') +
     (blocked ? '<p class="install-alert">目标被文件或链接占用，不能安全安装。</p>' : '') +
     (hasExisting ? '<button type="button" class="btn btn-subtle btn-small install-manage" data-action="replay-manage">查看已安装的回放</button>' : '');
@@ -306,16 +417,17 @@ async function loadReplayPlan(path) {
   app.replayPlanPath = path;
   app.replayPlan = null;
   app.replayPlanError = "";
+  app.recStatus = null;
+  app.recStatusError = "";
   renderReplayPlan();
-  try {
-    const plan = await api("/api/replay-plan?mode=all&path=" + encodeURIComponent(path));
-    if (seq !== app.planSeq || app.view !== "library" || app.selected !== path) return;
-    app.replayPlan = plan;
-  } catch (e) {
-    if (seq !== app.planSeq || app.view !== "library" || app.selected !== path) return;
-    app.replayPlanError = e.message;
-  }
-  renderReplayPlan();
+  const current = () => seq === app.planSeq && app.view === "library" && app.selected === path;
+  const preview = api("/api/replay-plan?mode=all&path=" + encodeURIComponent(path))
+    .then(plan => { if (current()) { app.replayPlan = plan; renderReplayPlan(); } })
+    .catch(error => { if (current()) { app.replayPlanError = error.message; renderReplayPlan(); } });
+  const protection = api("/api/rec-protection?scope=parsed&mode=all&path=" + encodeURIComponent(path))
+    .then(state => { if (current()) { app.recStatus = state; renderReplayPlan(); } })
+    .catch(error => { if (current()) { app.recStatusError = error.message; renderReplayPlan(); } });
+  await Promise.allSettled([preview, protection]);
 }
 function renderDetails() {
   const item = app.items.find(i => i.path === app.selected);
@@ -357,10 +469,6 @@ function renderDetails() {
   }
   if (select && (changed || app.replayPlanPath !== item.path)) loadReplayPlan(item.path);
   else if (select) renderReplayPlan();
-  if (changed && !motionReduced.matches) {
-    el("detailsPanel").classList.remove("is-updated");
-    requestAnimationFrame(() => el("detailsPanel").classList.add("is-updated"));
-  }
 }
 async function copySelectedPath() {
   const item = app.items.find(i => i.path === app.selected);
@@ -451,6 +559,12 @@ async function pollJob() {
     if (app.notifiedJob !== result.job.id) {
       app.notifiedJob = result.job.id;
       toast(result.job.error || result.job.message, result.job.state === "error");
+      // A completed task can affect every tab. Mark hidden tabs as stale and
+      // leave their current content intact until the user opens them again.
+      app.demoViews.library.stale = true;
+      app.demoViews.game.stale = true;
+      app.installedLoaded = false;
+      app.voicesLoaded = false;
       if (app.view === "library" || app.view === "game") {
         app.replayPlan = null;
         app.replayPlanPath = "";
@@ -469,12 +583,18 @@ async function pollJob() {
 }
 async function loadVoices() {
   const list = el("voiceList");
-  list.innerHTML = '<div class="loading-cell is-loading">正在读取语音索引…</div>';
+  const seq = ++app.voiceSeq;
+  if (!app.voicesRendered) {
+    list.innerHTML = '<div class="loading-cell is-loading">正在读取语音索引…</div>';
+  }
   try {
     const result = await api("/api/exports");
+    if (seq !== app.voiceSeq) return;
     const items = result.items || [];
     if (!items.length) {
       list.innerHTML = '<div class="voice-card"><h3>暂无语音导出</h3><p class="input-hint">可以先在素材库选择一份 Demo，点击“一键解析 Demo”并将语音模式设为 index。</p></div>';
+      app.voicesLoaded = true;
+      app.voicesRendered = true;
       return;
     }
     list.innerHTML = items.map(v => {
@@ -488,17 +608,25 @@ async function loadVoices() {
         '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="voice" data-path="' +
         escapeHTML(v.Dir || "") + '">▤ 打开语音导出目录</button></div>';
     }).join("");
+    app.voicesLoaded = true;
+    app.voicesRendered = true;
   } catch (e) {
-    list.innerHTML = '<div class="voice-card">读取失败：' + escapeHTML(e.message) + '</div>';
+    if (seq !== app.voiceSeq) return;
+    if (!app.voicesRendered) list.innerHTML = '<div class="voice-card">读取失败：' + escapeHTML(e.message) + '</div>';
+    toast("读取语音索引失败：" + e.message, true);
   }
 }
 async function loadInstalled() {
   const managedPanel = el("installedList");
   const legacyPanel = el("legacyInstalls");
   const otherPanel = el("unmanagedList");
-  managedPanel.innerHTML = '<div class="loading-cell is-loading">正在读取 Bot Replay 安装记录…</div>';
+  const seq = ++app.installedSeq;
+  if (!app.installedRendered) {
+    managedPanel.innerHTML = '<div class="loading-cell is-loading">正在读取 Bot Replay 安装记录…</div>';
+  }
   try {
     const data = await api("/api/installed");
+    if (seq !== app.installedSeq) return;
     const records = data.replays || [];
     const oldCopies = data.legacy_demos || [];
     const others = (data.existing || []).filter(item => !item.managed);
@@ -513,7 +641,7 @@ async function loadInstalled() {
       '<div class="record-actions"><button type="button" class="btn btn-subtle btn-small" data-explorer-kind="replay" data-path="' +
       escapeHTML(item.destination) + '">▤ 打开目录</button>' +
       '<button type="button" class="btn btn-danger btn-small" data-uninstall="replay-uninstall" data-record="' + index +
-      '">卸载此模式</button></div></div>'
+      '">卸载此模式</button></div>' + installedRecControls(item.destination) + '</div>'
     ).join("") : '<div class="voice-card"><h3>暂无受管回放</h3><p class="input-hint">从素材库安装 full / pregame，或在下方将已有预设纳入管理。</p></div>';
 
     const warning = data.scan_error
@@ -526,7 +654,7 @@ async function loadInstalled() {
       '<div class="record-actions"><button type="button" class="btn btn-subtle btn-small" data-explorer-kind="replay" data-path="' +
       escapeHTML(item.destination) + '">▤ 打开目录</button>' +
       '<button type="button" class="btn btn-subtle btn-small" data-uninstall="replay-adopt" data-record="' + index +
-      '">验证并纳入管理</button></div></div>'
+      '">验证并纳入管理</button></div>' + installedRecControls(item.destination) + '</div>'
     ).join("") : '<div class="input-hint">没有其他 full / pregame 回放。</div>');
 
     legacyPanel.innerHTML = oldCopies.length ? oldCopies.map((item, index) =>
@@ -540,10 +668,15 @@ async function loadInstalled() {
       index + '">清理旧版复制</button></div></div>'
     ).join("") : '<div class="input-hint">无需清理旧版复制记录。</div>';
     app.installed = { records, old: oldCopies, others };
+    app.installedLoaded = true;
+    app.installedRendered = true;
   } catch (e) {
-    managedPanel.textContent = "读取安装记录失败：" + e.message;
-    otherPanel.textContent = "";
-    legacyPanel.textContent = "";
+    if (seq !== app.installedSeq) return;
+    if (!app.installedRendered) {
+      managedPanel.textContent = "读取安装记录失败：" + e.message;
+      otherPanel.textContent = "";
+      legacyPanel.textContent = "";
+    }
     toast("无法读取 Bot Replay 安装列表：" + e.message, true);
   }
 }
@@ -578,6 +711,21 @@ async function saveSettings(event) {
   try {
     const result = await api("/api/settings", "POST", body);
     app.config = result.config;
+    app.loadSeq++;
+    app.voiceSeq++;
+    app.installedSeq++;
+    for (const v of Object.values(app.demoViews)) {
+      v.items = null;
+      v.selected = "";
+      v.page = 0;
+      v.query = "";
+      v.filter = "all";
+      v.stale = false;
+    }
+    app.voicesLoaded = false;
+    app.installedLoaded = false;
+    app.voicesRendered = false;
+    app.installedRendered = false;
     fillSettings();
     el("saveHint").textContent = "✓ 设置已保存到本地";
     toast("设置已保存，下一次打开 EXE 会自动使用");
@@ -599,6 +747,12 @@ async function pickFolderFor(input) {
   finally { input.disabled = false; }
 }
 function events() {
+  document.addEventListener("click", event => {
+    const protect = event.target.closest("button[data-rec-scope]");
+    if (protect && !protect.disabled) changeRecProtection(protect);
+    const inspect = event.target.closest("button[data-rec-inspect]");
+    if (inspect && !inspect.disabled) inspectRecProtection(inspect);
+  });
   document.addEventListener("click", event => {
     const button = event.target.closest("button[data-explorer-kind]");
     if (button && !button.disabled) revealInExplorer(button);
