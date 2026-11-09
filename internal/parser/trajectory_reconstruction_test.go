@@ -295,3 +295,77 @@ func TestCompactGOTVDoesNotRunForNativeRateFrames(t *testing.T) {
 		t.Fatalf("GOTV-only compaction did not remove duplicate keyframes, removed=%d", gotRemoved)
 	}
 }
+
+func TestStabilizeGOTVBurstHeldFlatPosition(t *testing.T) {
+	// GOTV position updates can be held and then delivered in 8-unit
+	// bursts; the six-frame endpoint speed exceeds the normal 340u/s
+	// limit even though the reported velocity stays around 200u/s.
+	xs := []float32{-3, -2, -1, 0, 0, 0.5, 0, 0, 8.3, 16.6, 17.9, 19.4, 20.9, 22.3}
+	frames := trajectoryFixture(xs, 200)
+	frames[6].AdditionalFields = encoder.FIELDS_ORIGIN | encoder.FIELDS_VELOCITY
+	frames[6].AtOrigin = frames[6].Origin
+	frames[6].AtVelocity = frames[6].ActualVelocity
+	before := append([]encoder.FrameInfo(nil), frames...)
+	moved, inputs := stabilizeGOTVTrajectory(frames, 128)
+	if moved == 0 || inputs == 0 {
+		t.Fatalf("held flat GOTV burst not repaired: adjusted=%d inputs=%d", moved, inputs)
+	}
+	if frames[6].Origin[0] <= before[6].Origin[0]+0.4 {
+		t.Fatalf("held rollback did not receive bounded forward correction: old=%v new=%v", before[6].Origin[0], frames[6].Origin[0])
+	}
+	if frames[6].AtOrigin != frames[6].Origin {
+		t.Fatal("reconstructed additional keyframe must follow new position")
+	}
+	for i, f := range frames {
+		if f.Origin[2] != before[i].Origin[2] ||
+			f.PredictedAngles != before[i].PredictedAngles ||
+			f.PlayerButtons != before[i].PlayerButtons ||
+			f.SourceTick != before[i].SourceTick {
+			t.Fatalf("immutable game state changed at %d", i)
+		}
+		if math.Abs(float64(f.Origin[0]-before[i].Origin[0])) > 3.001 {
+			t.Fatalf("reconstruction moved a frame beyond 3u at %d", i)
+		}
+	}
+}
+
+func TestStabilizeGOTVBurstDoesNotRewriteNonflatOrUnrepeatedDiscontinuity(t *testing.T) {
+	burst := []float32{-3, -2, -1, 0, 0, 0.5, 0, 0, 8.3, 16.6, 17.9, 19.4, 20.9, 22.3}
+	for _, tc := range []struct {
+		name     string
+		button   int32
+		slope    float32
+		repeated bool
+		reverse  bool
+	}{
+		{"airborne", IN_JUMP, 0, true, false},
+		{"vertical change", 0, 1.0, true, false},
+		{"single held frame", 0, 0, false, false},
+		{"disagreeing velocity", 0, 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			xs := append([]float32(nil), burst...)
+			if !tc.repeated {
+				xs[4] = 1.1
+				xs[6] = 2.5
+				xs[7] = 3.5
+			}
+			frames := trajectoryFixture(xs, 200)
+			for i := range frames {
+				frames[i].PlayerButtons = tc.button
+				frames[i].Origin[2] += tc.slope * float32(i)
+				if tc.reverse {
+					frames[i].ActualVelocity[0] = -200
+				}
+			}
+			before := append([]encoder.FrameInfo(nil), frames...)
+			// The burst-specific rule is intentionally ineligible for each
+			// protected condition. Normal smoothing may touch a plausible
+			// continuous portion, but it must not alter the held center.
+			stabilizeGOTVTrajectory(frames, 128)
+			if frames[6].Origin != before[6].Origin {
+				t.Fatalf("protected center modified: %v -> %v", before[6].Origin, frames[6].Origin)
+			}
+		})
+	}
+}

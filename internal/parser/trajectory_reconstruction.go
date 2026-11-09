@@ -27,6 +27,7 @@ func stabilizeGOTVTrajectory(frames []encoder.FrameInfo, tickRate float64) (int,
 		maxZVariation           = 1.2
 		minDirectionalAgreement = 0.4
 		maxDerivedSpeed         = 340.0
+		maxHeldBurstSpeed       = 425.0
 	)
 	if len(frames) <= radius*2+2 || tickRate <= 0 {
 		return 0, 0
@@ -45,6 +46,7 @@ func stabilizeGOTVTrajectory(frames []encoder.FrameInfo, tickRate float64) (int,
 		var vx, vy, speed float64
 		anomaly := false
 		discontinuity := false
+		heldMovingSamples := 0
 		for k := first; k <= last; k++ {
 			p := positions[k]
 			z := float64(p[2])
@@ -79,6 +81,9 @@ func stabilizeGOTVTrajectory(frames []encoder.FrameInfo, tickRate float64) (int,
 				(step < 0.02 || math.Abs(step*tickRate/sourceGap-localSpeed) > 85) {
 				anomaly = true
 			}
+			if step < 0.02 && localSpeed > minSpeed {
+				heldMovingSamples++
+			}
 		}
 		if discontinuity || !anomaly || maxZ-minZ > maxZVariation || speed/float64(len(weights)) < minSpeed {
 			continue
@@ -87,9 +92,22 @@ func stabilizeGOTVTrajectory(frames []encoder.FrameInfo, tickRate float64) (int,
 		dy := float64(positions[last][1] - positions[first][1])
 		distance := math.Hypot(dx, dy)
 		windowTicks := frameSourcePosition(frames[last]) - frameSourcePosition(frames[first])
-		if windowTicks <= 0 || distance < 0.5 ||
-			distance/windowTicks*tickRate > maxDerivedSpeed {
+		if windowTicks <= 0 || distance < 0.5 {
 			continue
+		}
+		windowSpeed := distance / windowTicks * tickRate
+		if windowSpeed > maxDerivedSpeed {
+			// A packet burst can have an implausibly fast ENDPOINT slope
+			// even though its reported per-frame velocity is ordinary.
+			// Only allow the narrow flat-ground, repeated-snapshot case.
+			// No teleport, stair, jump or continuously moving segment may
+			// qualify; actual per-frame correction stays capped at 3u.
+			if windowSpeed > maxHeldBurstSpeed ||
+				heldMovingSamples < 2 ||
+				maxZ-minZ > 0.15 ||
+				speed/float64(len(weights)) > maxDerivedSpeed {
+				continue
+			}
 		}
 		if dx*vx+dy*vy < minDirectionalAgreement*distance*math.Hypot(vx, vy) {
 			continue
