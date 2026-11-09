@@ -4,19 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090909">
   <meta name="demo-manager-token" content="{{TOKEN}}">
   <title>CS:GO Demo Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
   <link rel="stylesheet" href="/assets/app.css">
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
+<div class="splash" id="startupSplash" role="status" aria-live="polite" aria-label="Demo Studio 正在启动">
+  <div class="splash-grid" aria-hidden="true"></div>
+  <div class="splash-top"><span>DEMO STUDIO</span><span>LOCAL / 01</span></div>
+  <div class="splash-core">
+    <div class="splash-orbit" aria-hidden="true">
+      <div class="orbit-outer"></div><div class="orbit-inner"></div>
+      <div class="orbit-cross orbit-cross-x"></div><div class="orbit-cross orbit-cross-y"></div>
+      <span class="orbit-dot"></span><span class="orbit-monogram">DS</span>
+    </div>
+    <div class="splash-kicker">CS:GO LEGACY / REPLAY WORKSPACE</div>
+    <div class="splash-wordmark"><span>DEMO</span><span>STUDIO<span class="splash-period">.</span></span></div>
+    <div class="splash-caption">让每一帧都有迹可循。</div>
+    <div class="splash-progress"><span class="splash-progress-bar"></span></div>
+    <div class="splash-status"><span id="splashStatus">正在载入工作空间</span><span class="splash-index">01 / 03</span></div>
+  </div>
+  <div class="splash-bottom"><span>OFFLINE BY DESIGN · WINDOWS</span><button type="button" class="splash-skip" id="skipSplash">跳过动画 <span aria-hidden="true">↗</span></button></div>
+</div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <div class="brandmark"><span>CS</span></div>
-      <div><div class="brandname">Demo Studio</div><div class="brandcaption">CS:GO 录像管理</div></div>
+      <div class="brandmark"><span>DS</span></div>
+      <div><div class="brandname">Demo Studio<span class="brand-period">.</span></div><div class="brandcaption">REPLAY WORKSPACE / CS:GO</div></div>
     </div>
-    <div class="section-title">工作空间</div>
+    <div class="section-title">WORKSPACE <span>01 — 05</span></div>
     <nav id="sidebar-nav" aria-label="功能导航">
       <button class="nav-item active" data-view="library" type="button"><span class="nav-icon">▦</span>Demo 素材库<span class="nav-count" id="libNavCount">—</span></button>
       <button class="nav-item" data-view="game" type="button"><span class="nav-icon">◈</span>游戏中的 Demo<span class="nav-count" id="gameNavCount">—</span></button>
@@ -26,7 +45,7 @@
     </nav>
     <div class="sidebar-fill"></div>
     <div class="sidebar-bottom">
-      <div class="status-dot-row"><span class="status-dot"></span>离线本地工具 <span class="version">GUI 1.0</span></div>
+      <div class="status-dot-row"><span class="status-dot"></span>本地离线运行 <span class="version">DESKTOP</span></div>
       <div class="sidebar-note">数据只在当前电脑处理，不上传任何 Demo。</div>
     </div>
   </aside>
@@ -44,7 +63,7 @@
       <section id="demoView" class="screen">
         <div class="page-heading">
           <div>
-            <div class="eyebrow" id="demoEyebrow">LIBRARY · YOUR DEMOS</div>
+            <div class="eyebrow" id="demoEyebrow">01 / LIBRARY · YOUR DEMOS</div>
             <h1 id="demoTitle">Demo 素材库</h1>
             <p id="demoSubtitle">浏览本地 Demo，快速检测语音或直接转换为 Bot 回放。</p>
           </div>
@@ -84,7 +103,7 @@
           <div class="filetable-wrap">
             <table class="filetable">
               <thead><tr><th>Demo 文件</th><th>大小</th><th>语音状态</th><th>解析输出</th></tr></thead>
-              <tbody id="demoRows"><tr><td colspan="4" class="loading-cell">正在读取 Demo 列表…</td></tr></tbody>
+              <tbody id="demoRows"><tr><td colspan="4" class="loading-cell is-loading">正在读取 Demo 列表…</td></tr></tbody>
             </table>
             <div class="pagination"><span id="pageInfo">—</span><div><button class="pg-button" id="prevPage" type="button">← 上一页</button><button class="pg-button" id="nextPage" type="button">下一页 →</button></div></div>
           </div>
@@ -98,7 +117,7 @@
       <section id="installedView" class="screen hidden">
         <div class="page-heading"><div><div class="eyebrow">DEPLOYMENTS · BOT REPLAY</div><h1>已安装的回放</h1><p>查看部署在 SourceMod 的 full / pregame 回放，按模式安全卸载。</p></div><button type="button" class="btn btn-subtle" id="refreshInstalled">↻ 刷新</button></div>
         <div class="feature-note"><span class="feature-icon">▣</span><div><strong>卸载不会删除素材库或解析结果</strong><p>只移除本管理器记录且文件内容没有变化的回放目录。手动加入的预设不会被覆盖或误删。游戏插件将在重新选图/新回合后重新读取目录。</p></div></div>
-        <div id="installedList" class="voice-list"><div class="loading-cell">正在读取安装记录…</div></div>
+        <div id="installedList" class="voice-list"><div class="loading-cell is-loading">正在读取安装记录…</div></div>
         <h2 class="installed-subhead">游戏中已有的其他回放</h2>
         <p class="input-hint installed-note">手动安装的预设不会被直接删除。可以先选择“纳入管理”，工具验证格式并记录文件哈希后，才允许安全卸载。</p>
         <div id="unmanagedList" class="voice-list"></div>
@@ -110,7 +129,7 @@
       <section id="voiceView" class="screen hidden">
         <div class="page-heading"><div><div class="eyebrow">VOICE · AUDIO EXPORTS</div><h1>语音与音轨</h1><p>集中查看已经提取的语音索引和 WAV 文件。</p></div><button type="button" class="btn btn-subtle" id="refreshVoices">↻ 刷新</button></div>
         <div class="feature-note"><span class="feature-icon">♫</span><div><strong>语音包检测 ≠ 语音转文字</strong><p>“index” 模式只保存说话者和时间戳。要导出 WAV，请在设置中选择 split-full 或 single-full，并配置 csgove.exe 解码器。</p></div></div>
-        <div class="voice-list" id="voiceList"><div class="loading-cell">正在读取语音记录…</div></div>
+        <div class="voice-list" id="voiceList"><div class="loading-cell is-loading">正在读取语音记录…</div></div>
       </section>
 
       <section id="settingsView" class="screen hidden">
@@ -139,7 +158,7 @@
             <div class="settings-save"><button type="submit" class="btn btn-primary btn-large" id="saveSettings">保存设置</button><span id="saveHint">设置仅保存在本机。</span></div>
           </div>
         </form>
-        <div class="danger-note"><strong>安全保证</strong>　安装 Demo 不会覆盖同名文件；卸载仅删除此工具安装、且内容未被改动的 Demo。原始素材始终保留。</div>
+        <div class="danger-note"><strong>安全保证</strong>　安装 Bot Replay 回放不会覆盖已有预设；卸载前核验文件哈希，原始 Demo 和解析结果始终保留。</div>
       </section>
     </main>
   </div>

@@ -22,7 +22,7 @@ import (
 	"github.com/hx-w/minidemo-encoder/internal/parser"
 )
 
-//go:embed assets/index.html assets/app.css assets/app.js
+//go:embed assets/index.html assets/app.css assets/app.js assets/icon.svg
 var assets embed.FS
 
 type Service struct {
@@ -125,6 +125,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("/", s.page)
 	mux.HandleFunc("/assets/app.css", s.static("assets/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("/assets/app.js", s.static("assets/app.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("/assets/icon.svg", s.static("assets/icon.svg", "image/svg+xml"))
 	mux.HandleFunc("/api/state", s.api(s.state))
 	mux.HandleFunc("/api/demos", s.api(s.demos))
 	mux.HandleFunc("/api/exports", s.api(s.exports))

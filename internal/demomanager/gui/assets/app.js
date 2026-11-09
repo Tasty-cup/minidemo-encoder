@@ -3,6 +3,8 @@
 const token = document.querySelector('meta[name="demo-manager-token"]').content;
 const el = id => document.getElementById(id);
 const app = { view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0, job: null, refreshTimer: null, notifiedJob: "", installMode: "all" };
+const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+const startup = { started: performance.now(), skipped: false, ready: false, dismissed: false };
 const pageSize = 20;
 const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
 const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "replay-install": "安装 Bot Replay 回放", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
@@ -39,25 +41,68 @@ function toast(message, error = false) {
   elem.className = "toast" + (error ? " error" : "");
   elem.textContent = message;
   el("toastStack").appendChild(elem);
-  setTimeout(() => elem.remove(), error ? 11000 : 5000);
+  setTimeout(() => {
+    if (motionReduced.matches) { elem.remove(); return; }
+    elem.classList.add("leaving");
+    setTimeout(() => elem.remove(), 260);
+  }, error ? 11000 : 5000);
+}
+function dismissSplash() {
+  if (startup.dismissed) return;
+  startup.dismissed = true;
+  const overlay = el("startupSplash");
+  if (!overlay) return;
+  if (overlay.contains(document.activeElement)) {
+    el("topSettings").focus({ preventScroll: true });
+  }
+  overlay.classList.add("is-leaving");
+  overlay.setAttribute("aria-hidden", "true");
+  // Remove the fixed element after its exit. It must never trap a user.
+  setTimeout(() => overlay.remove(), motionReduced.matches ? 0 : 610);
+}
+function showWorkspace() {
+  startup.ready = true;
+  if (startup.dismissed) return;
+  el("splashStatus").textContent = "工作空间已就绪";
+  // The entrance only holds for the visual sequence. Skipping and the
+  // operating system's reduced-motion preference always bypass the hold.
+  const remaining = startup.skipped || motionReduced.matches ? 0 :
+    Math.max(0, 1450 - (performance.now() - startup.started));
+  setTimeout(dismissSplash, remaining);
+}
+function skipStartup() {
+  startup.skipped = true;
+  dismissSplash();
+}
+function revealScreen(element) {
+  if (motionReduced.matches || !element) return;
+  element.classList.remove("screen-reveal");
+  requestAnimationFrame(() => element.classList.add("screen-reveal"));
 }
 function setView(name) {
   if (!titles[name]) return;
   app.view = name;
   el("breadTitle").textContent = titles[name];
-  document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
+  document.querySelectorAll("[data-view]").forEach(button => {
+    const active = button.dataset.view === name;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
   el("demoView").classList.toggle("hidden", name !== "library" && name !== "game");
   el("installedView").classList.toggle("hidden", name !== "installed");
   el("voiceView").classList.toggle("hidden", name !== "voice");
   el("settingsView").classList.toggle("hidden", name !== "settings");
+  const viewId = name === "library" || name === "game" ? "demoView" : name + "View";
+  revealScreen(el(viewId));
 
   if (name === "library" || name === "game") {
     const library = name === "library";
-    el("demoEyebrow").textContent = library ? "LIBRARY · YOUR DEMOS" : "GAME · INSTALLED DEMOS";
+    el("demoEyebrow").textContent = library ? "01 / LIBRARY · YOUR DEMOS" : "02 / GAME · INSTALLED DEMOS";
     el("demoTitle").textContent = titles[name];
     el("demoSubtitle").textContent = library ?
-      "集中管理比赛录像，点击即可检测语音、安装到游戏或解析回放。" :
-      "查看游戏目录中的 Demo，只允许安全卸载本工具安装的文件。";
+      "集中管理比赛录像，检测语音并安装 full / pregame 回放。" :
+      "浏览游戏目录中的 Demo，可将需要的录像复制进素材库。";
     const directory = library ? app.config?.library_dir : app.config?.game_dir;
     el("topPath").textContent = directory || "尚未配置目录";
     el("topPath").title = directory || "";
@@ -91,7 +136,7 @@ async function loadDemos(keepSelection = false) {
   const view = app.view;
   if (view !== "game" && view !== "library") return;
   const seq = ++app.loadSeq;
-  el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell">正在扫描目录列表…</td></tr>';
+  el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell is-loading">正在扫描目录列表…</td></tr>';
   try {
     const result = await api("/api/demos?scope=" + view);
     if (seq !== app.loadSeq || app.view !== view) return;
@@ -124,10 +169,18 @@ function filteredItems() {
     return matched && matchedVoice;
   });
 }
+function updateMetric(id, value) {
+  const target = el(id);
+  if (target.textContent === String(value)) return;
+  target.textContent = value;
+  if (motionReduced.matches) return;
+  target.classList.remove("metric-pop");
+  requestAnimationFrame(() => target.classList.add("metric-pop"));
+}
 function renderDemos() {
-  el("statFiles").textContent = app.items.length;
-  el("statVoice").textContent = app.items.filter(i => i.voice_status?.startsWith("有语音")).length;
-  el("statUnknown").textContent = app.items.filter(i => i.voice_status?.startsWith("未检查")).length;
+  updateMetric("statFiles", app.items.length);
+  updateMetric("statVoice", app.items.filter(i => i.voice_status?.startsWith("有语音")).length);
+  updateMetric("statUnknown", app.items.filter(i => i.voice_status?.startsWith("未检查")).length);
   const filtered = filteredItems();
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   app.page = Math.max(0, Math.min(app.page, pages - 1));
@@ -143,7 +196,9 @@ function renderDemos() {
     el("demoRows").innerHTML = selectedPage.map(({ item, index }) => {
       const folder = item.relative.slice(0, Math.max(0, item.relative.length - item.name.length)).replace(/[\\/]$/, "");
       const output = item.export_status ? '<span class="badge extra">同名输出 · ' + Number(item.export_wav || 0) + ' WAV</span>' : '<span class="small-muted">未发现</span>';
-      return '<tr data-index="' + index + '" class="' + (item.path === app.selected ? "selected" : "") + '">' +
+      return '<tr tabindex="0" role="row" aria-label="查看 ' + escapeHTML(item.name) +
+        '" aria-selected="' + (item.path === app.selected) +
+        '" data-index="' + index + '" class="' + (item.path === app.selected ? "selected" : "") + '">' +
         '<td><div class="demo-filename">' + escapeHTML(item.name) + '</div><div class="demo-subpath" title="' + escapeHTML(folder) + '">' + escapeHTML(folder || "根目录") + '</div></td>' +
         '<td>' + shortBytes(item.size) + '</td><td>' + badgeForVoice(item.voice_status) + '</td><td>' + output + '</td></tr>';
     }).join("");
@@ -153,6 +208,8 @@ function renderDemos() {
 function detailPair(label, value) { return '<div class="detail-row"><span>' + escapeHTML(label) + '</span><strong>' + escapeHTML(value) + '</strong></div>'; }
 function renderDetails() {
   const item = app.items.find(i => i.path === app.selected);
+  const changed = app.lastDetailsPath !== (item?.path || "");
+  app.lastDetailsPath = item?.path || "";
   if (!item) {
     el("detailsPanel").innerHTML = '<div class="details-placeholder"><div class="placeholder-icon">▤</div><strong>选择一份 Demo</strong><p>点击左侧任一文件，查看语音信息并快捷操作。</p></div>';
     return;
@@ -181,6 +238,10 @@ function renderDetails() {
   if (select) {
     select.value = app.installMode;
     select.addEventListener("change", () => { app.installMode = select.value; });
+  }
+  if (changed && !motionReduced.matches) {
+    el("detailsPanel").classList.remove("is-updated");
+    requestAnimationFrame(() => el("detailsPanel").classList.add("is-updated"));
   }
 }
 async function copySelectedPath() {
@@ -217,14 +278,19 @@ async function doAction(operation) {
 }
 function renderTask() {
   const job = app.job;
-  el("taskPanel").classList.toggle("hidden", !job);
+  const panel = el("taskPanel");
+  panel.classList.toggle("hidden", !job);
   if (!job) return;
   const running = job.state === "running";
+  panel.classList.toggle("running", running);
+  panel.classList.toggle("done", job.state === "done");
+  panel.classList.toggle("failed", job.state === "error");
+  panel.setAttribute("aria-busy", String(running));
   el("taskIcon").textContent = running ? "◌" : job.state === "done" ? "✓" : "!";
   el("taskTitle").textContent = (jobTitles[job.operation] || "操作") + (running ? " · 进行中" : job.state === "done" ? " · 已完成" : " · 失败");
   el("taskText").textContent = job.error || job.message || "正在处理";
-  el("taskProgress").style.width = running ? (job.total ? Math.max(7, Math.round(job.current / job.total * 100)) + "%" : "18%") : "100%";
-  el("taskProgress").style.background = job.state === "error" ? "#f49a9f" : "#72caff";
+  el("taskProgress").style.width = running ? (job.total ? Math.max(7, Math.round(job.current / job.total * 100)) + "%" : "37%") : "100%";
+  panel.querySelector(".progress-track").classList.toggle("indeterminate", running && !job.total);
   el("dismissTask").classList.toggle("hidden", running);
   el("batchScan").disabled = running;
 }
@@ -258,7 +324,7 @@ async function pollJob() {
 }
 async function loadVoices() {
   const list = el("voiceList");
-  list.innerHTML = '<div class="loading-cell">正在读取语音索引…</div>';
+  list.innerHTML = '<div class="loading-cell is-loading">正在读取语音索引…</div>';
   try {
     const result = await api("/api/exports");
     const items = result.items || [];
@@ -283,7 +349,7 @@ async function loadInstalled() {
   const managedPanel = el("installedList");
   const legacyPanel = el("legacyInstalls");
   const otherPanel = el("unmanagedList");
-  managedPanel.textContent = "正在读取 Bot Replay 安装记录…";
+  managedPanel.innerHTML = '<div class="loading-cell is-loading">正在读取 Bot Replay 安装记录…</div>';
   try {
     const data = await api("/api/installed");
     const records = data.replays || [];
@@ -377,6 +443,14 @@ async function pickFolderFor(input) {
   finally { input.disabled = false; }
 }
 function events() {
+  el("skipSplash").addEventListener("click", skipStartup);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !startup.dismissed) { skipStartup(); return; }
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches("tr[data-index]")) {
+      event.preventDefault();
+      event.target.click();
+    }
+  });
   document.querySelectorAll("[data-view]").forEach(btn => btn.addEventListener("click", () => setView(btn.dataset.view)));
   el("topSettings").addEventListener("click", () => setView("settings"));
   el("quickSettingsBtn").addEventListener("click", () => { const from = app.view; setView("settings"); el(from === "game" ? "gameDir" : "libraryDir").focus(); });
@@ -409,12 +483,15 @@ async function init() {
   events();
   try {
     await loadState();
+    el("splashStatus").textContent = "正在同步本地索引";
     setView("library");
     const j = await api("/api/job");
     if (j.job && j.job.state === "running") { app.job = j.job; renderTask(); startPolling(); }
   } catch (e) {
     toast("启动失败：" + e.message, true);
     setView("settings");
+  } finally {
+    showWorkspace();
   }
   setInterval(() => { api("/api/heartbeat", "POST").catch(() => {}); }, 15000);
 }

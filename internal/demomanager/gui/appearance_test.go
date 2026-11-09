@@ -1,0 +1,78 @@
+package gui
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// Verify the shipped skin rather than a design mockup. These files are embedded
+// directly into the Windows executable by the GUI server.
+func TestMonochromeThemeHasNoColoredAccents(t *testing.T) {
+	css, err := assets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	colorPattern := regexp.MustCompile(`#[[:xdigit:]]{3,8}\b`)
+	colors := colorPattern.FindAllString(string(css), -1)
+	if len(colors) < 30 {
+		t.Fatalf("theme appears incomplete: found only %d color declarations", len(colors))
+	}
+	for _, hex := range colors {
+		value := strings.TrimPrefix(strings.ToLower(hex), "#")
+		switch len(value) {
+		case 3, 4:
+			if value[0] != value[1] || value[1] != value[2] {
+				t.Errorf("non-monochrome color: %s", hex)
+			}
+		case 6, 8:
+			if value[0:2] != value[2:4] || value[2:4] != value[4:6] {
+				t.Errorf("non-monochrome color: %s", hex)
+			}
+		default:
+			t.Errorf("invalid hexadecimal color length: %s", hex)
+		}
+	}
+}
+
+func TestSplashAndReducedMotionContract(t *testing.T) {
+	html, err := assets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := assets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := assets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup, style, script := string(html), string(css), string(js)
+	for _, assertion := range []struct{ what, text, expected string }{
+		{"HTML", markup, `id="startupSplash"`},
+		{"HTML", markup, `id="skipSplash"`},
+		{"HTML", markup, `aria-live="polite"`},
+		{"CSS", style, "@media (prefers-reduced-motion: reduce)"},
+		{"CSS", style, ".splash.is-leaving"},
+		{"CSS", style, ".screen.screen-reveal"},
+		{"CSS", style, ".progress-track.indeterminate"},
+		{"JavaScript", script, `matchMedia("(prefers-reduced-motion: reduce)")`},
+		{"JavaScript", script, `addEventListener("click", skipStartup)`},
+		{"JavaScript", script, `event.key === "Escape"`},
+		{"JavaScript", script, `setTimeout(dismissSplash, remaining)`},
+		{"JavaScript", script, "showWorkspace();"},
+	} {
+		if !strings.Contains(assertion.text, assertion.expected) {
+			t.Error(fmt.Sprintf("%s missing %s", assertion.what, assertion.expected))
+		}
+	}
+	if strings.Contains(style, "@import") || strings.Contains(style, "url(http") {
+		t.Fatal("the visual shell must load offline and not depend on remote animation assets")
+	}
+	if strings.Contains(script, "style.background") {
+		t.Fatal("task state colors must come from the monochrome theme, not injected inline styles")
+	}
+}
