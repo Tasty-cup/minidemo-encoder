@@ -77,3 +77,51 @@ func TestSplashAndReducedMotionContract(t *testing.T) {
 		t.Fatal("task state colors must come from the monochrome theme, not injected inline styles")
 	}
 }
+
+func TestExplorerShortcutsAndReadableTypography(t *testing.T) {
+	html, err := assets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := assets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := assets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		`id="topOpenDir"`,
+		`data-explorer-kind="game"`,
+		`data-explorer-kind="library"`,
+		`data-explorer-kind="output"`,
+	} {
+		if !strings.Contains(string(html), expected) {
+			t.Errorf("missing root folder button %s", expected)
+		}
+	}
+	for _, expected := range []string{
+		`data-explorer-kind="demo"`,
+		`data-explorer-kind="parsed"`,
+		`data-explorer-kind="replay"`,
+		`data-explorer-kind="legacy"`,
+		`data-explorer-kind="voice"`,
+		`await api("/api/explorer", "POST", request)`,
+		"updateFolderButtons();",
+	} {
+		if !strings.Contains(string(js), expected) {
+			t.Errorf("missing Explorer action contract %s", expected)
+		}
+	}
+	style := string(css)
+	if !strings.Contains(style, "body { font-size: 14px;") ||
+		!strings.Contains(style, `"Segoe UI", "Microsoft YaHei UI"`) {
+		t.Fatal("font clarity defaults regressed")
+	}
+	for _, motion := range []string{"@keyframes screen-in { from { opacity: 0; }", "@keyframes panel-in { from { opacity: 0; }"} {
+		if !strings.Contains(style, motion) {
+			t.Errorf("text-bearing animation regressed to scaled layers: %s", motion)
+		}
+	}
+}

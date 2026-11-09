@@ -56,6 +56,7 @@
       <div class="breadcrumb"><span>CS:GO</span><span class="crumb-divider">/</span><strong id="breadTitle">Demo 素材库</strong></div>
       <div class="top-actions">
         <span class="top-hint" id="topPath" title="当前目录">选择素材库目录后即可开始</span>
+        <button type="button" class="icon-button folder-action" id="topOpenDir" data-explorer-kind="library" title="在资源管理器中打开当前目录" aria-label="在资源管理器中打开当前目录">▤</button>
         <button type="button" class="icon-button" id="topSettings" title="目录设置" aria-label="目录设置">⚙</button>
       </div>
     </header>
@@ -139,13 +140,13 @@
           <div class="settings-card">
             <h2>工作目录</h2><p class="card-desc">可以粘贴绝对路径，也可以点击“浏览”选择文件夹。</p>
             <label class="form-label" for="gameDir">CS:GO 游戏目录</label>
-            <div class="input-row"><input id="gameDir" name="game_dir" placeholder="…\Counter-Strike Global Offensive\csgo"><button class="btn btn-subtle" type="button" data-pick="gameDir">浏览…</button></div>
+            <div class="input-row"><input id="gameDir" name="game_dir" placeholder="…\Counter-Strike Global Offensive\csgo"><button class="btn btn-subtle" type="button" data-pick="gameDir">浏览…</button><button class="btn btn-subtle open-folder" type="button" data-explorer-kind="game" data-root-input="gameDir" title="在资源管理器中打开已保存的游戏目录">打开</button></div>
             <p class="input-hint">支持选择 CS:GO 安装根目录或其 csgo 子文件夹。不支持 CS2 的 game\csgo。</p>
             <label class="form-label" for="libraryDir">Demo 素材库目录</label>
-            <div class="input-row"><input id="libraryDir" name="library_dir" placeholder="D:\tool\csgo\demo"><button class="btn btn-subtle" type="button" data-pick="libraryDir">浏览…</button></div>
+            <div class="input-row"><input id="libraryDir" name="library_dir" placeholder="D:\tool\csgo\demo"><button class="btn btn-subtle" type="button" data-pick="libraryDir">浏览…</button><button class="btn btn-subtle open-folder" type="button" data-explorer-kind="library" data-root-input="libraryDir" title="在资源管理器中打开已保存的素材目录">打开</button></div>
             <p class="input-hint">自动扫描素材库中各级子文件夹的 .dem 文件。</p>
             <label class="form-label" for="outputDir">解析结果输出目录</label>
-            <div class="input-row"><input id="outputDir" name="output_dir"><button class="btn btn-subtle" type="button" data-pick="outputDir">浏览…</button></div>
+            <div class="input-row"><input id="outputDir" name="output_dir"><button class="btn btn-subtle" type="button" data-pick="outputDir">浏览…</button><button class="btn btn-subtle open-folder" type="button" data-explorer-kind="output" data-root-input="outputDir" title="在资源管理器中打开已保存的解析目录">打开</button></div>
           </div>
           <div class="settings-card">
             <h2>解析选项</h2><p class="card-desc">这里的模式会用于“一键解析 Demo”。</p>

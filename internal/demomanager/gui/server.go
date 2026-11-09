@@ -26,14 +26,15 @@ import (
 var assets embed.FS
 
 type Service struct {
-	mu           sync.Mutex
-	config       *demomanager.Config
-	configPath   string
-	token        string
-	expectedHost string
-	jobsMu       sync.Mutex
-	job          *Job
-	lastActivity atomic.Int64
+	mu             sync.Mutex
+	config         *demomanager.Config
+	configPath     string
+	explorerOpener func(string, bool) error
+	token          string
+	expectedHost   string
+	jobsMu         sync.Mutex
+	job            *Job
+	lastActivity   atomic.Int64
 }
 
 type Job struct {
@@ -104,7 +105,7 @@ func NewService(c *demomanager.Config, configPath string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{config: c, configPath: configPath, token: token}
+	s := &Service{config: c, configPath: configPath, token: token, explorerOpener: openExplorer}
 	s.touch()
 	return s, nil
 }
@@ -134,6 +135,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("/api/replay-plan", s.api(s.replayPlan))
 	mux.HandleFunc("/api/settings", s.api(s.settings))
 	mux.HandleFunc("/api/pick-folder", s.api(s.pickFolder))
+	mux.HandleFunc("/api/explorer", s.api(s.revealInExplorer))
 	mux.HandleFunc("/api/jobs", s.api(s.jobs))
 	mux.HandleFunc("/api/job", s.api(s.jobStatus))
 	mux.HandleFunc("/api/heartbeat", s.api(s.heartbeat))

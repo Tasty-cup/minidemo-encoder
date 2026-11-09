@@ -40,6 +40,32 @@ async function api(path, method = "GET", body = undefined) {
   if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
   return data;
 }
+async function revealInExplorer(button) {
+  const request = {
+    kind: button.dataset.explorerKind,
+    scope: button.dataset.scope || "",
+    path: button.dataset.path || "",
+    mode: button.dataset.mode || ""
+  };
+  button.disabled = true;
+  try {
+    await api("/api/explorer", "POST", request);
+  } catch (error) {
+    toast("资源管理器无法打开：" + error.message, true);
+  } finally {
+    button.disabled = false;
+    if (button.hasAttribute("data-root-input")) updateFolderButtons();
+  }
+}
+function updateFolderButtons() {
+  const roots = { game: "game_dir", library: "library_dir", output: "output_dir" };
+  document.querySelectorAll("[data-root-input]").forEach(button => {
+    const input = el(button.dataset.rootInput);
+    const saved = app.config?.[roots[button.dataset.explorerKind]] || "";
+    button.disabled = !saved || input.value.trim().toLowerCase() !== saved.toLowerCase();
+    button.title = button.disabled ? "请先保存此目录，再打开资源管理器" : "打开已保存的目录";
+  });
+}
 function toast(message, error = false) {
   const elem = document.createElement("div");
   elem.className = "toast" + (error ? " error" : "");
@@ -75,7 +101,13 @@ function showWorkspace() {
 function revealScreen(element) {
   if (motionReduced.matches || !element) return;
   element.classList.remove("screen-reveal");
-  requestAnimationFrame(() => element.classList.add("screen-reveal"));
+  requestAnimationFrame(() => {
+    if (element.classList.contains("hidden")) return;
+    element.classList.add("screen-reveal");
+    element.addEventListener("animationend", event => {
+      if (event.target === element) element.classList.remove("screen-reveal");
+    }, { once: true });
+  });
 }
 function setView(name) {
   if (!titles[name]) return;
@@ -95,6 +127,12 @@ function setView(name) {
   el("installedView").classList.toggle("hidden", name !== "installed");
   el("voiceView").classList.toggle("hidden", name !== "voice");
   el("settingsView").classList.toggle("hidden", name !== "settings");
+  const topFolder = el("topOpenDir");
+  const rootKind = name === "library" ? "library" : name === "game" || name === "installed" ?
+    "game" : name === "voice" ? "output" : "";
+  topFolder.dataset.explorerKind = rootKind;
+  topFolder.disabled = !rootKind || !(app.config?.[rootKind === "game" ? "game_dir" :
+    rootKind === "library" ? "library_dir" : "output_dir"]);
   const viewId = name === "library" || name === "game" ? "demoView" : name + "View";
   revealScreen(el(viewId));
 
@@ -128,6 +166,7 @@ function fillSettings() {
   const cfg = app.config || {};
   const mapping = { gameDir: "game_dir", libraryDir: "library_dir", outputDir: "output_dir", replayMode: "replay_mode", voiceMode: "voice_mode", voiceExtractor: "voice_extractor" };
   Object.entries(mapping).forEach(([id, key]) => el(id).value = cfg[key] || "");
+  updateFolderButtons();
 }
 async function loadState() {
   const data = await api("/api/state");
@@ -248,7 +287,10 @@ function renderReplayPlan() {
       '</span></div><span class="badge ' + (row.status === "missing" ? "no" : "warn") +
       '">' + labels[row.status] + '</span></div>' +
       '<div class="install-destination" title="' + escapeHTML(row.destination) + '">' +
-      escapeHTML(row.destination) + '</div>'
+      escapeHTML(row.destination) + '</div>' +
+      (row.output_ready ?
+        '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="parsed" data-scope="library" data-path="' +
+        escapeHTML(app.selected) + '" data-mode="' + escapeHTML(row.mode) + '">▤ 查看本地解析文件</button>' : '')
     ).join("") +
     (hasExisting ? '<p class="install-notice">已存在的模式会保留原文件，不会被新解析覆盖。需要更新旧预设时请先到安装管理页面处理。</p>' : '') +
     (blocked ? '<p class="install-alert">目标被文件或链接占用，不能安全安装。</p>' : '') +
@@ -301,9 +343,13 @@ function renderDetails() {
     (item.voice_error ? '<p class="input-hint error-hint">检测失败：' + escapeHTML(item.voice_error) + '</p>' : "") +
     '<div class="detail-actions">' +
     '<button class="btn btn-primary" data-action="analyze">▶ 一键解析 Demo</button>' +
-    '<div class="btn-secondary-row"><button class="btn btn-subtle" data-action="scan">♫ 检查语音</button><button class="btn btn-subtle" data-action="copy">复制路径</button></div>' + secondary +
+    '<div class="btn-secondary-row"><button class="btn btn-subtle" data-action="scan">♫ 检查语音</button><button class="btn btn-subtle" data-action="copy">复制路径</button></div>' +
+    '<button type="button" class="btn btn-subtle" data-explorer-kind="demo" data-scope="' + escapeHTML(scope) +
+    '" data-path="' + escapeHTML(item.path) + '">▤ 在资源管理器中定位 Demo</button>' + secondary +
     '</div>';
-  el("detailsPanel").querySelectorAll("[data-action]").forEach(b => b.disabled = app.job?.state === "running");
+  el("detailsPanel").querySelectorAll("[data-action]").forEach(b => {
+    if (b.dataset.action !== "copy" && b.dataset.action !== "replay-manage") b.disabled = app.job?.state === "running";
+  });
   const select = el("installMode");
   if (select) {
     select.value = app.installMode;
@@ -438,7 +484,9 @@ async function loadVoices() {
         '<div class="voice-grid"><span>语音包 <strong>' + Number(v.Packets || 0) + '</strong></span><span>语音片段 <strong>' + Number(v.TurnCount || 0) +
         '</strong></span><span>WAV 文件 <strong>' + files.length + '</strong></span></div>' +
         '<div class="file-pills">' + (files.length ? files.map(file => '<span class="file-pill">' + escapeHTML(file) + '</span>').join("") : '<span class="input-hint">尚未导出 WAV；语音索引保存在 voice.json</span>') + '</div>' +
-        '<div class="input-hint wordwrap">' + escapeHTML(v.Dir || "") + '</div></div>';
+        '<div class="input-hint wordwrap">' + escapeHTML(v.Dir || "") + '</div>' +
+        '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="voice" data-path="' +
+        escapeHTML(v.Dir || "") + '">▤ 打开语音导出目录</button></div>';
     }).join("");
   } catch (e) {
     list.innerHTML = '<div class="voice-card">读取失败：' + escapeHTML(e.message) + '</div>';
@@ -462,8 +510,10 @@ async function loadInstalled() {
       '<div class="voice-grid"><span>模式 <strong>' + escapeHTML(item.mode) +
       '</strong></span><span>文件 <strong>' + (item.files || []).length + '</strong></span></div>' +
       '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<div class="record-actions"><button type="button" class="btn btn-subtle btn-small" data-explorer-kind="replay" data-path="' +
+      escapeHTML(item.destination) + '">▤ 打开目录</button>' +
       '<button type="button" class="btn btn-danger btn-small" data-uninstall="replay-uninstall" data-record="' + index +
-      '">卸载此模式</button></div>'
+      '">卸载此模式</button></div></div>'
     ).join("") : '<div class="voice-card"><h3>暂无受管回放</h3><p class="input-hint">从素材库安装 full / pregame，或在下方将已有预设纳入管理。</p></div>';
 
     const warning = data.scan_error
@@ -473,8 +523,10 @@ async function loadInstalled() {
       '</h3><small>' + escapeHTML(item.map) + ' · ' + escapeHTML(item.mode) +
       '</small></div><span class="badge warn">未管理</span></div>' +
       '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<div class="record-actions"><button type="button" class="btn btn-subtle btn-small" data-explorer-kind="replay" data-path="' +
+      escapeHTML(item.destination) + '">▤ 打开目录</button>' +
       '<button type="button" class="btn btn-subtle btn-small" data-uninstall="replay-adopt" data-record="' + index +
-      '">验证并纳入管理</button></div>'
+      '">验证并纳入管理</button></div></div>'
     ).join("") : '<div class="input-hint">没有其他 full / pregame 回放。</div>');
 
     legacyPanel.innerHTML = oldCopies.length ? oldCopies.map((item, index) =>
@@ -482,8 +534,10 @@ async function loadInstalled() {
       escapeHTML(item.destination.split(/[\\/]/).pop()) +
       '</h3><small>旧版复制到游戏根目录的 .dem</small></div><span class="badge warn">旧版</span></div>' +
       '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<div class="record-actions"><button type="button" class="btn btn-subtle btn-small" data-explorer-kind="legacy" data-path="' +
+      escapeHTML(item.destination) + '">▤ 定位 .dem</button>' +
       '<button type="button" class="btn btn-danger btn-small" data-uninstall="legacy-uninstall" data-record="' +
-      index + '">清理旧版复制</button></div>'
+      index + '">清理旧版复制</button></div></div>'
     ).join("") : '<div class="input-hint">无需清理旧版复制记录。</div>';
     app.installed = { records, old: oldCopies, others };
   } catch (e) {
@@ -537,11 +591,18 @@ async function pickFolderFor(input) {
   try {
     toast("正在打开 Windows 文件夹选择器…");
     const result = await api("/api/pick-folder", "POST", { initial: input.value });
-    if (result.path) input.value = result.path;
+    if (result.path) {
+      input.value = result.path;
+      updateFolderButtons();
+    }
   } catch (e) { toast("无法打开文件夹选择器：" + e.message + "。也可以直接粘贴路径。", true); }
   finally { input.disabled = false; }
 }
 function events() {
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button[data-explorer-kind]");
+    if (button && !button.disabled) revealInExplorer(button);
+  });
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && !startup.dismissed) { dismissSplash(); return; }
     if ((event.key === "Enter" || event.key === " ") && event.target.matches("tr[data-index]")) {
@@ -575,6 +636,9 @@ function events() {
   el("batchScan").addEventListener("click", () => doAction("batch-scan"));
   el("dismissTask").addEventListener("click", () => { if (app.job?.state !== "running") { app.job = null; renderTask(); } });
   el("settingsForm").addEventListener("submit", saveSettings);
+  for (const id of ["gameDir", "libraryDir", "outputDir"]) {
+    el(id).addEventListener("input", updateFolderButtons);
+  }
   document.querySelectorAll("[data-pick]").forEach(button => button.addEventListener("click", () => pickFolderFor(el(button.dataset.pick))));
 }
 async function init() {
