@@ -221,7 +221,10 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 
 	iFrameInfo.PredictedVelocity[0] = moveForward
 	iFrameInfo.PredictedVelocity[1] = moveRight
-	iFrameInfo.PredictedVelocity[2] = iFrameInfo.ActualVelocity[2]
+	// Source CUserCmd.upmove is input, NOT the vertical component of world
+	// velocity. A jump/fall is driven by IN_JUMP and gravity; injecting an
+	// observed vertical speed as upmove makes synthesized REC frames jerk.
+	iFrameInfo.PredictedVelocity[2] = 0
 
 	// 视角
 	iFrameInfo.PredictedAngles[0] = viewAngleY

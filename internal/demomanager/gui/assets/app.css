@@ -381,6 +381,10 @@ input:focus, select:focus { border-color: #c8c8c8 !important; box-shadow: 0 0 0 
 .install-alert { color: #fff; }
 .install-loading { display: flex; align-items: center; gap: 10px; color: #aaa; font-size: 12px; }
 .install-spinner { width: 13px; height: 13px; border: 2px solid #666; border-top-color: #fff; border-radius: 50%; animation: orbit-turn .85s linear infinite; }
+.install-voice-summary { margin: 14px 0; padding: 14px; border: 1px solid #555; border-radius: 9px; background: #202020; }
+.install-voice-summary strong { color: #f1f1f1; font-size: 13px; }
+.install-voice-summary p { color: #bcbcbc; font-size: 12px; line-height: 1.7; margin: 6px 0; }
+.install-voice-mode { color: #c6c6c6; font-size: 12px; line-height: 1.5; margin: 5px 0 9px; }
 .install-manage { margin-top: 11px; width: 100%; }
 .rec-file-status { margin: 12px 0 8px; color: #c6c6c6; font-size: 12px; }
 .rec-protection-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }

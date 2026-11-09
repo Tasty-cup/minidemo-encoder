@@ -79,6 +79,28 @@ func Run(filePath string, opts Options) error {
 	return nil
 }
 
+// RunVoiceOnly reuses the existing rounds.json for voice/period alignment but
+// never rebuilds, opens for writing or overwrites any pregame/full REC output.
+// It is useful when an existing replay has already been made read-only.
+// Voice output is published atomically after a complete successful decode.
+func RunVoiceOnly(filePath string, opts Options) error {
+	var err error
+	opts, err = opts.normalized()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return fmt.Errorf("missing Demo path")
+	}
+	if opts.Voice == VoiceOff {
+		return fmt.Errorf("voice-only operation requires index, split-full or single-full")
+	}
+	if opts.Mode == ModeAll {
+		opts.Mode = ModeFull
+	}
+	return runVoice(filePath, opts)
+}
+
 // safePathComponent is for map/demo directory names, never for entire paths.
 func safePathComponent(value string) string {
 	value = strings.TrimSpace(value)

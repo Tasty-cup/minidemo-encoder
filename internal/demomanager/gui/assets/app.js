@@ -20,7 +20,7 @@ const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const startup = { started: performance.now(), dismissed: false };
 const pageSize = 20;
 const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
-const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "replay-install": "安装 Bot Replay 回放", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
+const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "voice-decode": "仅解码语音 WAV", "replay-install": "安装 Bot Replay 回放", "voice-install": "生成并安装游戏语音", "voice-uninstall": "卸载游戏语音", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
 
 function escapeHTML(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -375,11 +375,34 @@ function renderReplayPlan() {
     existing: "已存在 · 未管理",
     blocked: "安装位置异常"
   };
+  const voice = plan.voice || {};
+  const voiceLabels = {
+    missing: "尚未解析语音",
+    index: "只有索引 · 不含可播放音频",
+    "no-packets": "没有语音包",
+    "wav-ready": "已解码 WAV · 未生成游戏逐句音频",
+    invalid: "语音数据不完整"
+  };
+  const gameVoiceLabels = {
+    missing: "游戏语音未安装", invalid: "游戏语音文件不完整",
+    partial: "游戏语音部分就绪", ready: "游戏语音文件已就绪"
+  };
   host.innerHTML =
     '<div class="install-head"><span class="details-eyebrow">BOT REPLAY / DEPLOYMENT PREVIEW</span>' +
     '<strong>' + escapeHTML(plan.map) + '</strong></div>' +
     '<div class="install-identity"><span>地图 <strong>' + escapeHTML(plan.map) +
     '</strong></span><span>预设 <strong>' + escapeHTML(plan.demo) + '</strong></span></div>' +
+    '<div class="install-voice-summary"><strong>语音解析与游戏播放</strong>' +
+    '<p>当前解析设置：' + escapeHTML(voice.configured_mode || "off") +
+    ' · 此 Demo：' + escapeHTML(voiceLabels[voice.status] || "未确定") +
+    ' · 语音包 ' + Number(voice.packets || 0) + ' · WAV ' + Number(voice.wav_files || 0) + '</p>' +
+    '<p>' + escapeHTML(voice.message || "") + '</p>' +
+    (!voice.decoder_ready && voice.status === "index" ?
+      '<p>当前未检测到 csgove.exe，无法从索引生成 WAV。请在设置中配置解码器，之后可直接点击“仅解码分人 WAV”。</p>' : '') +
+    '<p><strong>重要：</strong>下方“安装到 Bot Replay”仅安装 REC 和游戏配套 JSON，不会安装 WAV、语音索引或游戏语音片段。</p></div>' +
+    (voice.decoder_ready && ["missing","index","invalid"].includes(voice.status) &&
+     rows.some(row => row.output_ready) ?
+      '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-decode">♫ 仅解码分人 WAV（不修改 REC）</button>' : '') +
     rows.map(row =>
       '<div class="install-mode-row"><div><strong>' + escapeHTML(row.mode) +
       '</strong><span>' + (row.output_ready ? "已有解析目录 · 安装时校验" : "没有解析结果时自动解析") +
@@ -387,6 +410,18 @@ function renderReplayPlan() {
       '">' + labels[row.status] + '</span></div>' +
       '<div class="install-destination" title="' + escapeHTML(row.destination) + '">' +
       escapeHTML(row.destination) + '</div>' +
+      '<div class="install-voice-mode">语音：' +
+      escapeHTML(gameVoiceLabels[row.voice?.status] || "未检查") +
+      (row.voice?.clips ? ' · 已找到 ' + Number(row.voice.clips) + ' 个音频' : '') +
+      (row.voice?.missing ? ' · 缺失 ' + Number(row.voice.missing) + ' 个' : '') +
+      '</div>' +
+      (voice.status === "wav-ready" && voice.export_mode === "split-full" &&
+        row.voice?.status === "missing" ?
+        '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-install" data-mode="' +
+        escapeHTML(row.mode) + '">♫ 生成并安装 ' + escapeHTML(row.mode) + ' 游戏语音</button>' : '') +
+      (row.voice?.managed && row.voice?.status === "ready" ?
+        '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-uninstall" data-mode="' +
+        escapeHTML(row.mode) + '">卸载由 Demo Studio 安装的 ' + escapeHTML(row.mode) + ' 游戏语音</button>' : '') +
       (row.output_ready ?
         '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="parsed" data-scope="library" data-path="' +
         escapeHTML(app.selected) + '" data-mode="' + escapeHTML(row.mode) + '">▤ 查看本地解析文件</button>' +
@@ -408,7 +443,7 @@ function renderReplayPlan() {
     (hasExisting ? '<button type="button" class="btn btn-subtle btn-small install-manage" data-action="replay-manage">查看已安装的回放</button>' : '');
   if (button) {
     button.disabled = blocked || app.job?.state === "running";
-    button.textContent = !hasMissing && hasExisting ? "查看已有回放" : hasExisting ? "安装尚未安装的模式" : "▣ 安装到 Bot Replay";
+    button.textContent = !hasMissing && hasExisting ? "查看已有回放" : hasExisting ? "仅安装缺少的 REC" : "▣ 安装 REC（不含语音）";
   }
 }
 async function loadReplayPlan(path) {
@@ -478,14 +513,14 @@ async function copySelectedPath() {
 }
 const confirmations = {
   analyze: "现在解析这份 Demo？大型录像可能需要较长时间，且会写入解析输出目录。",
-  "replay-install": "将缺少的 REC 和配套数据安装到 bot_replay？已有的模式不会覆盖。",
+  "replay-install": "将缺少的 REC 和配套 JSON 安装到 bot_replay？\n此操作不安装语音索引、WAV 或游戏语音。已有模式不会覆盖。",
   "replay-adopt": "将这个游戏中已有的回放纳入管理？工具会验证格式并记录所有文件的哈希。此时不会移动或删除回放。",
   "replay-uninstall": "确认卸载该模式的 Bot Replay 回放？文件有修改或出现额外文件时会拒绝删除。",
   "legacy-uninstall": "移除旧版工具复制进游戏的 .dem？原始素材库文件将保留。",
   import: "把这份游戏 Demo 复制到素材库？游戏原文件会保留，已有同名文件不会被覆盖。",
   "batch-scan": "批量扫描尚未检查的 Demo？会完整读取每一份文件，素材较多时可能需要很久。"
 };
-async function doAction(operation) {
+async function doAction(operation, requestedMode = "") {
   if (operation === "copy") return copySelectedPath();
   if (operation === "replay-manage") { setView("installed"); return; }
   if (app.job?.state === "running") { toast("请先完成当前任务", true); return; }
@@ -512,10 +547,24 @@ async function doAction(operation) {
         "\n\n目标：csgo/addons/sourcemod/data/botmimic/<模式>/" + plan.map +
         "/" + plan.demo + "\n\n确定继续？";
       if (!window.confirm(confirmation)) return;
+    } else if (operation === "voice-decode") {
+      if (!window.confirm("仅使用已有回合信息解析语音，并通过 csgove.exe 解码分人 WAV。\n不会重新生成或覆盖 full/pregame REC；原语音索引会在解码成功后被更新，失败会保留旧结果。确定继续？")) return;
+    } else if (operation === "voice-install") {
+      if (!["full", "pregame"].includes(requestedMode)) {
+        toast("请先选择 full 或 pregame 的语音预设", true); return;
+      }
+      if (!window.confirm("将从已经解码的分人 WAV 中提取逐句 MP3，并安装到游戏 sound/botrec/" +
+        requestedMode + "/ 地图及预设目录。\n不覆盖已有语音；默认不强制其他玩家下载，因此他们没有相应音频文件时听不到。\n该任务可能生成数千段音频，确定继续？")) return;
+    } else if (operation === "voice-uninstall") {
+      if (!["full", "pregame"].includes(requestedMode)) return;
+      if (!window.confirm("只会卸载由 Demo Studio 生成、哈希仍匹配的 " + requestedMode +
+        " 游戏语音。\n不会删除原始 Demo、REC、WAV 或其他人的自定义声音，确定继续？")) return;
     } else if (confirmations[operation] && !window.confirm(confirmations[operation])) {
       return;
     }
-    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "", mode: operation === "replay-install" ? app.installMode : "" });
+    const mode = operation === "replay-install" ? app.installMode :
+      operation === "voice-install" || operation === "voice-uninstall" ? requestedMode : "";
+    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "", mode });
     app.job = started;
     app.notifiedJob = "";
     renderTask();
@@ -785,7 +834,7 @@ function events() {
   });
   el("detailsPanel").addEventListener("click", event => {
     const action = event.target.closest("button[data-action]");
-    if (action) doAction(action.dataset.action);
+    if (action) doAction(action.dataset.action, action.dataset.mode || "");
   });
   el("batchScan").addEventListener("click", () => doAction("batch-scan"));
   el("dismissTask").addEventListener("click", () => { if (app.job?.state !== "running") { app.job = null; renderTask(); } });

@@ -17,12 +17,14 @@ type ReplayModePlan struct {
 	Status      string              `json:"status"` // missing, managed, existing, blocked
 	OutputReady bool                `json:"output_ready"`
 	Destination string              `json:"destination"`
+	Voice       ReplayGameVoicePlan `json:"voice"`
 }
 
 type ReplayInstallPlan struct {
-	Map   string           `json:"map"`
-	Demo  string           `json:"demo"`
-	Modes []ReplayModePlan `json:"modes"`
+	Map   string            `json:"map"`
+	Demo  string            `json:"demo"`
+	Modes []ReplayModePlan  `json:"modes"`
+	Voice ReplayVoiceSource `json:"voice"`
 }
 
 // PlanReplay only reads the header and filesystem metadata. It does not parse
@@ -44,12 +46,14 @@ func (c *Config) PlanReplay(demoPath string, mode parser.PlaybackMode) (ReplayIn
 		return ReplayInstallPlan{}, err
 	}
 	plan := ReplayInstallPlan{Map: mapName, Demo: demoName, Modes: make([]ReplayModePlan, 0, len(modes))}
+	plan.Voice = c.InspectVoiceSource(mapName, demoName)
 	for _, m := range modes {
 		destination := filepath.Join(root, string(m), mapName, demoName)
 		if !isInside(root, destination) {
 			return ReplayInstallPlan{}, errors.New("回放目标路径超出 SourceMod 目录")
 		}
 		entry := ReplayModePlan{Mode: m, Destination: destination, Status: "missing"}
+		entry.Voice = c.InspectGameVoice(string(m), mapName, demoName)
 		source := filepath.Join(c.OutputDir, string(m), mapName, demoName)
 		if info, statErr := os.Stat(source); statErr == nil {
 			entry.OutputReady = info.IsDir()
