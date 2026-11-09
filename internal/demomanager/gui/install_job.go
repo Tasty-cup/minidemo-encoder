@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/hx-w/minidemo-encoder/internal/parser"
 )
@@ -14,37 +15,53 @@ func (s *Service) installReplay(req jobRequest, id string) error {
 	mode := parser.PlaybackMode(req.Mode)
 	s.mu.Lock()
 	outputRoot := s.config.OutputDir
+	plan, err := s.config.PlanReplay(req.Path, mode)
 	s.mu.Unlock()
-	mapName, demoName, err := parser.ReplayOutputIdentity(req.Path)
 	if err != nil {
 		return err
 	}
-	var modes []parser.PlaybackMode
-	if mode == parser.ModeAll {
-		modes = []parser.PlaybackMode{parser.ModePreGame, parser.ModeFull}
-	} else {
-		modes = []parser.PlaybackMode{mode}
-	}
-	for _, required := range modes {
-		path := filepath.Join(outputRoot, string(required), mapName, demoName)
+	for _, entry := range plan.Modes {
+		if entry.Status == "blocked" {
+			return fmt.Errorf("%s 目标位置不是目录或是链接，无法安全安装：%s", entry.Mode, entry.Destination)
+		}
+		if entry.Status != "missing" {
+			continue
+		}
+		path := filepath.Join(outputRoot, string(entry.Mode), plan.Map, plan.Demo)
 		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
-			s.updateJob(id, fmt.Sprintf("未找到 %s 回放，正在从 Demo 自动解析…", required), 0, 2)
+			s.updateJob(id, fmt.Sprintf("地图 %s · %s 缺少 %s 解析结果，正在自动解析…", plan.Map, plan.Demo, entry.Mode), 0, 2)
 			if err := parser.Run(req.Path, parser.Options{
-				Mode: required, OutputRoot: outputRoot, Voice: parser.VoiceOff,
+				Mode: entry.Mode, OutputRoot: outputRoot, Voice: parser.VoiceOff,
 			}); err != nil {
-				return fmt.Errorf("解析 %s 失败: %w", required, err)
+				return fmt.Errorf("解析 %s 失败: %w", entry.Mode, err)
 			}
 		} else if statErr != nil {
 			return statErr
 		}
 	}
-	s.updateJob(id, "正在校验并部署到 SourceMod/botmimic…", 1, 2)
+	s.updateJob(id, fmt.Sprintf("正在校验并安装：%s / %s", plan.Map, plan.Demo), 1, 2)
 	s.mu.Lock()
-	installed, err := s.config.InstallReplay(req.Path, mode, s.configPath)
+	installed, skipped, err := s.config.InstallMissingReplay(req.Path, mode, s.configPath)
 	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	s.updateJob(id, fmt.Sprintf("已安装 %d 个回放模式：%s / %s", len(installed), mapName, demoName), 2, 2)
+	var added, existing []string
+	for _, rec := range installed {
+		added = append(added, string(rec.Mode))
+	}
+	for _, rec := range skipped {
+		existing = append(existing, string(rec.Mode))
+	}
+	message := fmt.Sprintf("地图 %s · Demo %s：", plan.Map, plan.Demo)
+	if len(added) > 0 {
+		message += "已新安装 " + strings.Join(added, " + ")
+	} else {
+		message += "未新安装任何回放"
+	}
+	if len(existing) > 0 {
+		message += "；" + strings.Join(existing, " + ") + " 已在游戏中，未覆盖。需要更新时请先在「已安装的回放」中验证并纳入管理、卸载旧预设。"
+	}
+	s.updateJob(id, message, 2, 2)
 	return nil
 }

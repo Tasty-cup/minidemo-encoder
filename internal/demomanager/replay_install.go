@@ -162,11 +162,14 @@ func regularReplayFiles(root string) ([]ReplayFile, error) {
 			return fmt.Errorf("replay output exceeds 4 GB")
 		}
 		if strings.EqualFold(filepath.Ext(rel), ".rec") {
-			if !strings.HasPrefix(filepath.ToSlash(rel), "round") {
-				return fmt.Errorf("unexpected REC location: %s", rel)
+			// Current and legacy recordings can use t/ct in place of T/CT.
+			// Keep the required roundN/team/file.rec structure strict.
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) != 3 || !validReplayRoundDir(parts[0]) {
+				return fmt.Errorf("REC must be under roundN/T or roundN/CT: %s", rel)
 			}
-			if !strings.Contains(filepath.ToSlash(rel), "/T/") && !strings.Contains(filepath.ToSlash(rel), "/CT/") {
-				return fmt.Errorf("REC team directory must be T or CT: %s", rel)
+			if !strings.EqualFold(parts[1], "T") && !strings.EqualFold(parts[1], "CT") {
+				return fmt.Errorf("REC team directory must be T or CT (case-insensitive): %s", rel)
 			}
 			if err := checkRecHeader(path); err != nil {
 				return fmt.Errorf("invalid %s: %w", rel, err)
@@ -184,6 +187,18 @@ func regularReplayFiles(root string) ([]ReplayFile, error) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Relative < files[j].Relative })
 	return files, nil
+}
+
+func validReplayRoundDir(name string) bool {
+	if len(name) < len("round1") || !strings.EqualFold(name[:5], "round") || name[5] == '0' {
+		return false
+	}
+	for _, ch := range name[5:] {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkRecHeader(path string) error {

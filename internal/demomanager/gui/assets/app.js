@@ -2,9 +2,13 @@
 
 const token = document.querySelector('meta[name="demo-manager-token"]').content;
 const el = id => document.getElementById(id);
-const app = { view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0, job: null, refreshTimer: null, notifiedJob: "", installMode: "all" };
+const app = {
+  view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0,
+  job: null, refreshTimer: null, notifiedJob: "", installMode: "all",
+  replayPlan: null, replayPlanPath: "", replayPlanError: "", planSeq: 0
+};
 const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-const startup = { started: performance.now(), skipped: false, ready: false, dismissed: false };
+const startup = { started: performance.now(), dismissed: false };
 const pageSize = 20;
 const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
 const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "replay-install": "安装 Bot Replay 回放", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
@@ -61,18 +65,12 @@ function dismissSplash() {
   setTimeout(() => overlay.remove(), motionReduced.matches ? 0 : 610);
 }
 function showWorkspace() {
-  startup.ready = true;
   if (startup.dismissed) return;
   el("splashStatus").textContent = "工作空间已就绪";
-  // The entrance only holds for the visual sequence. Skipping and the
-  // operating system's reduced-motion preference always bypass the hold.
-  const remaining = startup.skipped || motionReduced.matches ? 0 :
+  // A brief branded entrance; reduced-motion and Escape bypass the hold.
+  const remaining = motionReduced.matches ? 0 :
     Math.max(0, 1450 - (performance.now() - startup.started));
   setTimeout(dismissSplash, remaining);
-}
-function skipStartup() {
-  startup.skipped = true;
-  dismissSplash();
 }
 function revealScreen(element) {
   if (motionReduced.matches || !element) return;
@@ -82,6 +80,10 @@ function revealScreen(element) {
 function setView(name) {
   if (!titles[name]) return;
   app.view = name;
+  app.planSeq++;
+  app.replayPlan = null;
+  app.replayPlanPath = "";
+  app.replayPlanError = "";
   el("breadTitle").textContent = titles[name];
   document.querySelectorAll("[data-view]").forEach(button => {
     const active = button.dataset.view === name;
@@ -206,6 +208,73 @@ function renderDemos() {
   renderDetails();
 }
 function detailPair(label, value) { return '<div class="detail-row"><span>' + escapeHTML(label) + '</span><strong>' + escapeHTML(value) + '</strong></div>'; }
+
+function selectedReplayModes(plan) {
+  return (plan?.modes || []).filter(entry => app.installMode === "all" || app.installMode === entry.mode);
+}
+function renderReplayPlan() {
+  const host = el("replayPlan");
+  if (!host || app.view !== "library") return;
+  const button = el("detailsPanel").querySelector('button[data-action="replay-install"]');
+  if (app.replayPlanError) {
+    host.innerHTML = '<div class="install-alert">无法预览安装目标：' + escapeHTML(app.replayPlanError) + '</div>';
+    if (button) button.disabled = true;
+    return;
+  }
+  const plan = app.replayPlan;
+  if (!plan || app.replayPlanPath !== app.selected) {
+    host.innerHTML = '<div class="install-loading"><span class="install-spinner" aria-hidden="true"></span>正在读取 Demo 地图和安装状态…</div>';
+    if (button) button.disabled = true;
+    return;
+  }
+  const rows = selectedReplayModes(plan);
+  const hasMissing = rows.some(row => row.status === "missing");
+  const blocked = rows.some(row => row.status === "blocked");
+  const hasExisting = rows.some(row => row.status === "existing" || row.status === "managed");
+  const labels = {
+    missing: "尚未安装",
+    managed: "已安装 · 受管理",
+    existing: "已存在 · 未管理",
+    blocked: "安装位置异常"
+  };
+  host.innerHTML =
+    '<div class="install-head"><span class="details-eyebrow">BOT REPLAY / DEPLOYMENT PREVIEW</span>' +
+    '<strong>' + escapeHTML(plan.map) + '</strong></div>' +
+    '<div class="install-identity"><span>地图 <strong>' + escapeHTML(plan.map) +
+    '</strong></span><span>预设 <strong>' + escapeHTML(plan.demo) + '</strong></span></div>' +
+    rows.map(row =>
+      '<div class="install-mode-row"><div><strong>' + escapeHTML(row.mode) +
+      '</strong><span>' + (row.output_ready ? "已有解析目录 · 安装时校验" : "没有解析结果时自动解析") +
+      '</span></div><span class="badge ' + (row.status === "missing" ? "no" : "warn") +
+      '">' + labels[row.status] + '</span></div>' +
+      '<div class="install-destination" title="' + escapeHTML(row.destination) + '">' +
+      escapeHTML(row.destination) + '</div>'
+    ).join("") +
+    (hasExisting ? '<p class="install-notice">已存在的模式会保留原文件，不会被新解析覆盖。需要更新旧预设时请先到安装管理页面处理。</p>' : '') +
+    (blocked ? '<p class="install-alert">目标被文件或链接占用，不能安全安装。</p>' : '') +
+    (hasExisting ? '<button type="button" class="btn btn-subtle btn-small install-manage" data-action="replay-manage">查看已安装的回放</button>' : '');
+  if (button) {
+    button.disabled = blocked || app.job?.state === "running";
+    button.textContent = !hasMissing && hasExisting ? "查看已有回放" : hasExisting ? "安装尚未安装的模式" : "▣ 安装到 Bot Replay";
+  }
+}
+async function loadReplayPlan(path) {
+  if (!path || app.view !== "library") return;
+  const seq = ++app.planSeq;
+  app.replayPlanPath = path;
+  app.replayPlan = null;
+  app.replayPlanError = "";
+  renderReplayPlan();
+  try {
+    const plan = await api("/api/replay-plan?mode=all&path=" + encodeURIComponent(path));
+    if (seq !== app.planSeq || app.view !== "library" || app.selected !== path) return;
+    app.replayPlan = plan;
+  } catch (e) {
+    if (seq !== app.planSeq || app.view !== "library" || app.selected !== path) return;
+    app.replayPlanError = e.message;
+  }
+  renderReplayPlan();
+}
 function renderDetails() {
   const item = app.items.find(i => i.path === app.selected);
   const changed = app.lastDetailsPath !== (item?.path || "");
@@ -221,6 +290,7 @@ function renderDetails() {
     '<label class="form-label install-label" for="installMode">安装到 bot_replay 的回放模式</label>' +
     '<select id="installMode" class="full-select install-select">' +
     '<option value="all">full + pregame（全部）</option><option value="full">仅 full（完整回合）</option><option value="pregame">仅 pregame（开局）</option></select>' +
+    '<div id="replayPlan" class="install-preview" aria-live="polite"></div>' +
     '<button class="btn btn-ghost" data-action="replay-install">▣ 安装到 Bot Replay</button>';
   el("detailsPanel").innerHTML =
     '<div class="details-eyebrow">SELECTED DEMO</div>' +
@@ -237,8 +307,10 @@ function renderDetails() {
   const select = el("installMode");
   if (select) {
     select.value = app.installMode;
-    select.addEventListener("change", () => { app.installMode = select.value; });
+    select.addEventListener("change", () => { app.installMode = select.value; renderReplayPlan(); });
   }
+  if (select && (changed || app.replayPlanPath !== item.path)) loadReplayPlan(item.path);
+  else if (select) renderReplayPlan();
   if (changed && !motionReduced.matches) {
     el("detailsPanel").classList.remove("is-updated");
     requestAnimationFrame(() => el("detailsPanel").classList.add("is-updated"));
@@ -252,7 +324,7 @@ async function copySelectedPath() {
 }
 const confirmations = {
   analyze: "现在解析这份 Demo？大型录像可能需要较长时间，且会写入解析输出目录。",
-  "replay-install": "把所选模式的 REC 和配套数据安装到 bot_replay？缺少解析结果时会自动解析。不会覆盖已有回放。",
+  "replay-install": "将缺少的 REC 和配套数据安装到 bot_replay？已有的模式不会覆盖。",
   "replay-adopt": "将这个游戏中已有的回放纳入管理？工具会验证格式并记录所有文件的哈希。此时不会移动或删除回放。",
   "replay-uninstall": "确认卸载该模式的 Bot Replay 回放？文件有修改或出现额外文件时会拒绝删除。",
   "legacy-uninstall": "移除旧版工具复制进游戏的 .dem？原始素材库文件将保留。",
@@ -261,11 +333,34 @@ const confirmations = {
 };
 async function doAction(operation) {
   if (operation === "copy") return copySelectedPath();
+  if (operation === "replay-manage") { setView("installed"); return; }
   if (app.job?.state === "running") { toast("请先完成当前任务", true); return; }
   const item = app.items.find(i => i.path === app.selected);
   if (operation !== "batch-scan" && !item) return;
-  if (confirmations[operation] && !window.confirm(confirmations[operation])) return;
   try {
+    if (operation === "replay-install") {
+      const plan = await api("/api/replay-plan?mode=" + encodeURIComponent(app.installMode) +
+        "&path=" + encodeURIComponent(item.path));
+      const missing = plan.modes.filter(row => row.status === "missing");
+      const existing = plan.modes.filter(row => row.status === "existing" || row.status === "managed");
+      if (plan.modes.some(row => row.status === "blocked")) {
+        toast("安装目录存在异常文件或链接，已阻止安装。请到游戏目录检查。", true);
+        return;
+      }
+      if (missing.length === 0) {
+        toast("该模式已经存在，未覆盖原文件。请在安装管理页面验证并纳入管理后卸载，才能重新安装。");
+        setView("installed");
+        return;
+      }
+      const confirmation = "地图：" + plan.map + "\n预设：" + plan.demo +
+        "\n将安装：" + missing.map(row => row.mode).join(" + ") +
+        "\n已存在并跳过：" + (existing.map(row => row.mode).join(" + ") || "无") +
+        "\n\n目标：csgo/addons/sourcemod/data/botmimic/<模式>/" + plan.map +
+        "/" + plan.demo + "\n\n确定继续？";
+      if (!window.confirm(confirmation)) return;
+    } else if (confirmations[operation] && !window.confirm(confirmations[operation])) {
+      return;
+    }
     const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "", mode: operation === "replay-install" ? app.installMode : "" });
     app.job = started;
     app.notifiedJob = "";
@@ -310,7 +405,11 @@ async function pollJob() {
     if (app.notifiedJob !== result.job.id) {
       app.notifiedJob = result.job.id;
       toast(result.job.error || result.job.message, result.job.state === "error");
-      if (app.view === "library" || app.view === "game") await loadDemos(true);
+      if (app.view === "library" || app.view === "game") {
+        app.replayPlan = null;
+        app.replayPlanPath = "";
+        await loadDemos(true);
+      }
       else if (app.view === "installed") await loadInstalled();
       else if (app.view === "voice") await loadVoices();
       else await loadState();
@@ -443,9 +542,8 @@ async function pickFolderFor(input) {
   finally { input.disabled = false; }
 }
 function events() {
-  el("skipSplash").addEventListener("click", skipStartup);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !startup.dismissed) { skipStartup(); return; }
+    if (event.key === "Escape" && !startup.dismissed) { dismissSplash(); return; }
     if ((event.key === "Enter" || event.key === " ") && event.target.matches("tr[data-index]")) {
       event.preventDefault();
       event.target.click();

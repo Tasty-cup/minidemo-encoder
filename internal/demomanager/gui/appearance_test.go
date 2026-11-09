@@ -53,14 +53,12 @@ func TestSplashAndReducedMotionContract(t *testing.T) {
 	markup, style, script := string(html), string(css), string(js)
 	for _, assertion := range []struct{ what, text, expected string }{
 		{"HTML", markup, `id="startupSplash"`},
-		{"HTML", markup, `id="skipSplash"`},
 		{"HTML", markup, `aria-live="polite"`},
 		{"CSS", style, "@media (prefers-reduced-motion: reduce)"},
 		{"CSS", style, ".splash.is-leaving"},
 		{"CSS", style, ".screen.screen-reveal"},
 		{"CSS", style, ".progress-track.indeterminate"},
 		{"JavaScript", script, `matchMedia("(prefers-reduced-motion: reduce)")`},
-		{"JavaScript", script, `addEventListener("click", skipStartup)`},
 		{"JavaScript", script, `event.key === "Escape"`},
 		{"JavaScript", script, `setTimeout(dismissSplash, remaining)`},
 		{"JavaScript", script, "showWorkspace();"},
@@ -68,6 +66,9 @@ func TestSplashAndReducedMotionContract(t *testing.T) {
 		if !strings.Contains(assertion.text, assertion.expected) {
 			t.Error(fmt.Sprintf("%s missing %s", assertion.what, assertion.expected))
 		}
+	}
+	if strings.Contains(markup, `id="skipSplash"`) || strings.Contains(markup, "跳过动画") {
+		t.Fatal("the brief splash should not show a skip control")
 	}
 	if strings.Contains(style, "@import") || strings.Contains(style, "url(http") {
 		t.Fatal("the visual shell must load offline and not depend on remote animation assets")

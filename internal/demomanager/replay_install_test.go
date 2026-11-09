@@ -261,3 +261,100 @@ func TestExistingReplayCanBeAdoptedAndSafelyUninstalled(t *testing.T) {
 		t.Fatal("encoder source should remain after uninstall")
 	}
 }
+
+func TestLegacyLowercaseTeamDirectoriesCanBeManaged(t *testing.T) {
+	c, configFile, _, game := replayFixture(t)
+	dest := filepath.Join(game, "addons", "sourcemod", "data", "botmimic", "full", "de_inferno", "legacy")
+	for _, team := range []string{"ct", "t"} {
+		if err := os.MkdirAll(filepath.Join(dest, "round1", team), 0755); err != nil {
+			t.Fatal(err)
+		}
+		name := "AlienWalker.rec"
+		if team == "t" {
+			name = "A_Slurpie.rec"
+		}
+		if err := os.WriteFile(filepath.Join(dest, "round1", team, name), []byte{0xef, 0xbe, 0xad, 0xde, 2, 0, 0, 0, 0}, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.AdoptReplay(dest, configFile); err != nil {
+		t.Fatalf("legacy lowercase t/ct should be supported: %v", err)
+	}
+	if len(c.ManagedReplays()) != 1 {
+		t.Fatal("adopted lowercase replay was not registered")
+	}
+	if err := c.UninstallReplay(dest, configFile); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyDirectoryValidationStillRejectsIncorrectRecPaths(t *testing.T) {
+	for _, relative := range []string{
+		filepath.Join("roundzero", "CT", "p.rec"),
+		filepath.Join("round0", "ct", "p.rec"),
+		filepath.Join("round1", "ct", "subdir", "p.rec"),
+		filepath.Join("round1", "nonteam", "p.rec"),
+	} {
+		t.Run(relative, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, relative)
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte{0xef, 0xbe, 0xad, 0xde, 2}, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := regularReplayFiles(dir); err == nil {
+				t.Fatalf("malformed REC layout accepted: %s", relative)
+			}
+		})
+	}
+}
+
+func TestReplayPlanAndMissingModeDeploymentPreserveExisting(t *testing.T) {
+	c, settingsPath, demo, _ := replayFixture(t)
+	initial, err := c.PlanReplay(demo, parser.ModeAll)
+	if err != nil || len(initial.Modes) != 2 {
+		t.Fatalf("planning failed: %+v %v", initial, err)
+	}
+	if initial.Map != "de_mirage" || initial.Demo != "match" {
+		t.Fatalf("wrong map/preset in preview: %+v", initial)
+	}
+	for _, entry := range initial.Modes {
+		if entry.Status != "missing" || !entry.OutputReady {
+			t.Fatalf("expected missing mode with a ready source: %+v", entry)
+		}
+	}
+	full, err := c.InstallReplay(demo, parser.ModeFull, settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A manually installed folder is real, but must never be adopted or
+	// replaced implicitly, even if the current parser output is different.
+	delete(c.ReplayInstalls, pathKey(full[0].Destination))
+	sentinel := filepath.Join(full[0].Destination, "manual-note.txt")
+	if err := os.WriteFile(sentinel, []byte("keep this"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := c.PlanReplay(demo, parser.ModeAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Modes[0].Status != "missing" || plan.Modes[1].Status != "existing" {
+		t.Fatalf("expected pregame pending and full unmanaged: %+v", plan.Modes)
+	}
+	installed, skipped, err := c.InstallMissingReplay(demo, parser.ModeAll, settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(installed) != 1 || installed[0].Mode != parser.ModePreGame || len(skipped) != 1 || skipped[0].Mode != parser.ModeFull {
+		t.Fatalf("missing mode was not installed independently: added=%+v skipped=%+v", installed, skipped)
+	}
+	if bytes, err := os.ReadFile(sentinel); err != nil || string(bytes) != "keep this" {
+		t.Fatal("existing unmanaged replay was modified")
+	}
+	installed, skipped, err = c.InstallMissingReplay(demo, parser.ModeAll, settingsPath)
+	if err != nil || len(installed) != 0 || len(skipped) != 2 {
+		t.Fatalf("repeating install should be a safe no-op: added=%+v skipped=%+v err=%v", installed, skipped, err)
+	}
+}

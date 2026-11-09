@@ -111,13 +111,6 @@ h2 { font-size: 16px; line-height: 1.4; font-weight: 680; letter-spacing: -.3px;
 .splash-progress-bar { display: block; width: 34%; height: 100%; background: #fff; animation: load-sweep 1.45s ease-in-out infinite; }
 .splash-status { width: min(290px,85%); display: flex; justify-content: space-between; gap: 15px; margin-top: 12px; text-align: left; font-size: 10px; color: #949494; }
 .splash-index { color: #5e5e5e; font-variant-numeric: tabular-nums; }
-.splash-skip {
-  background: transparent; color: #dedede; border: 1px solid #3c3c3c;
-  border-radius: 999px; padding: 10px 16px; font-size: 11px; letter-spacing: .5px;
-  transition: background .2s, color .2s, border-color .2s, transform .2s;
-}
-.splash-skip:hover { border-color: #dedede; background: white; color: #111; transform: translateY(-1px); }
-.splash-skip span { margin-left: 9px; }
 
 /* Application frame and navigation */
 .app {
@@ -373,6 +366,33 @@ input:focus, select:focus { border-color: #c8c8c8 !important; box-shadow: 0 0 0 
 .danger-note strong { color: #efefef; }
 .install-label { margin-top: 0; margin-bottom: 0; }
 .install-select { margin-bottom: 1px; }
+.install-preview {
+  padding: 15px; margin: 5px 0 3px; border: 1px solid #414141;
+  border-radius: 10px; background: #111111; overflow: hidden;
+}
+.install-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.install-head .details-eyebrow { font-size: 9px; line-height: 1.6; margin: 0; }
+.install-head > strong { font: 650 11px Consolas, monospace; color: #fafafa; overflow-wrap: anywhere; }
+.install-identity { display: flex; flex-direction: column; gap: 7px; padding: 12px 0 9px; font-size: 10px; color: #969696; }
+.install-identity span { display: flex; justify-content: space-between; gap: 12px; }
+.install-identity strong { max-width: 190px; color: #ebebeb; text-align: right; overflow-wrap: anywhere; }
+.install-mode-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 10px; padding-top: 11px; border-top: 1px solid #303030;
+}
+.install-mode-row > div { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.install-mode-row strong { font-size: 11px; color: #fff; }
+.install-mode-row div span { font-size: 9px; color: #919191; }
+.install-mode-row .badge { white-space: normal; text-align: right; font-size: 9px; }
+.install-destination {
+  color: #737373; font: 9px/1.6 Consolas, monospace; padding: 8px 0 2px;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.install-notice, .install-alert { margin: 11px 0 0; color: #bdbdbd; font-size: 10px; line-height: 1.75; }
+.install-alert { color: #fff; }
+.install-loading { display: flex; align-items: center; gap: 10px; color: #aaa; font-size: 10px; }
+.install-spinner { width: 13px; height: 13px; border: 2px solid #666; border-top-color: #fff; border-radius: 50%; animation: orbit-turn .85s linear infinite; }
+.install-manage { margin-top: 11px; width: 100%; }
 .error-hint { color: #eee; }
 .wordwrap { overflow-wrap: anywhere; }
 .record-path { overflow-wrap: anywhere; margin: 12px 0; }
