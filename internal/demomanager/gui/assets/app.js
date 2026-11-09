@@ -1,0 +1,336 @@
+"use strict";
+
+const token = document.querySelector('meta[name="demo-manager-token"]').content;
+const el = id => document.getElementById(id);
+const app = { view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0, job: null, refreshTimer: null, notifiedJob: "" };
+const pageSize = 20;
+const titles = { library: "Demo 素材库", game: "游戏中的 Demo", voice: "语音与音轨", settings: "目录与设置" };
+const jobTitles = { scan: "检查语音", analyze: "解析 Demo", install: "安装 Demo", uninstall: "安全卸载", import: "保存到素材库", "batch-scan": "批量检查语音" };
+
+function escapeHTML(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+function shortBytes(value) {
+  const size = Number(value || 0);
+  return size > 1024 * 1024 * 1024 ? (size / (1024 ** 3)).toFixed(2) + " GB" : (size / (1024 ** 2)).toFixed(1) + " MB";
+}
+function badgeForVoice(value) {
+  const label = String(value || "未检查");
+  const style = label.startsWith("有语音") ? "yes" : label.startsWith("无语音") ? "no" : label.startsWith("检查失败") ? "fail" : "warn";
+  return '<span class="badge ' + style + '">' + escapeHTML(label) + "</span>";
+}
+async function api(path, method = "GET", body = undefined) {
+  const options = { method, headers: { "X-Demo-Token": token } };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try { response = await fetch(path, options); }
+  catch (e) { throw new Error("连接本地管理服务失败：" + e.message); }
+  let data;
+  try { data = await response.json(); }
+  catch { throw new Error("本地服务返回了无法解析的数据"); }
+  if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+  return data;
+}
+function toast(message, error = false) {
+  const elem = document.createElement("div");
+  elem.className = "toast" + (error ? " error" : "");
+  elem.textContent = message;
+  el("toastStack").appendChild(elem);
+  setTimeout(() => elem.remove(), error ? 11000 : 5000);
+}
+function setView(name) {
+  if (!titles[name]) return;
+  app.view = name;
+  el("breadTitle").textContent = titles[name];
+  document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
+  el("demoView").classList.toggle("hidden", name !== "library" && name !== "game");
+  el("voiceView").classList.toggle("hidden", name !== "voice");
+  el("settingsView").classList.toggle("hidden", name !== "settings");
+
+  if (name === "library" || name === "game") {
+    const library = name === "library";
+    el("demoEyebrow").textContent = library ? "LIBRARY · YOUR DEMOS" : "GAME · INSTALLED DEMOS";
+    el("demoTitle").textContent = titles[name];
+    el("demoSubtitle").textContent = library ?
+      "集中管理比赛录像，点击即可检测语音、安装到游戏或解析回放。" :
+      "查看游戏目录中的 Demo，只允许安全卸载本工具安装的文件。";
+    const directory = library ? app.config?.library_dir : app.config?.game_dir;
+    el("topPath").textContent = directory || "尚未配置目录";
+    el("topPath").title = directory || "";
+    el("searchInput").value = "";
+    el("voiceFilter").value = "all";
+    app.page = 0;
+    app.selected = "";
+    loadDemos();
+  } else if (name === "voice") {
+    el("topPath").textContent = app.config?.output_dir || "";
+    loadVoices();
+  } else {
+    el("topPath").textContent = "设置仅保存在本地";
+    fillSettings();
+  }
+}
+function fillSettings() {
+  const cfg = app.config || {};
+  const mapping = { gameDir: "game_dir", libraryDir: "library_dir", outputDir: "output_dir", replayMode: "replay_mode", voiceMode: "voice_mode", voiceExtractor: "voice_extractor" };
+  Object.entries(mapping).forEach(([id, key]) => el(id).value = cfg[key] || "");
+}
+async function loadState() {
+  const data = await api("/api/state");
+  app.config = data.config;
+  fillSettings();
+}
+async function loadDemos(keepSelection = false) {
+  const view = app.view;
+  if (view !== "game" && view !== "library") return;
+  const seq = ++app.loadSeq;
+  el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell">正在扫描目录列表…</td></tr>';
+  try {
+    const result = await api("/api/demos?scope=" + view);
+    if (seq !== app.loadSeq || app.view !== view) return;
+    app.items = result.items || [];
+    if (!keepSelection || !app.items.find(item => item.path === app.selected)) app.selected = "";
+    if (!result.configured) {
+      el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell">尚未设置目录。点击右上角“设置目录”开始使用。</td></tr>';
+    }
+    if (view === "library") el("libNavCount").textContent = app.items.length;
+    else el("gameNavCount").textContent = app.items.length;
+    renderDemos();
+  } catch (e) {
+    if (seq !== app.loadSeq) return;
+    app.items = [];
+    renderDemos();
+    toast("读取列表失败：" + e.message, true);
+  }
+}
+function filteredItems() {
+  const query = el("searchInput").value.trim().toLowerCase();
+  const filter = el("voiceFilter").value;
+  return app.items.map((item, index) => ({ item, index })).filter(({ item }) => {
+    const matched = !query || (item.relative || "").toLowerCase().includes(query);
+    const voice = item.voice_status || "";
+    const matchedVoice = filter === "all" ||
+      filter === "has" && voice.startsWith("有语音") ||
+      filter === "none" && voice.startsWith("无语音") ||
+      filter === "unknown" && voice.startsWith("未检查") ||
+      filter === "failed" && voice.startsWith("检查失败");
+    return matched && matchedVoice;
+  });
+}
+function renderDemos() {
+  el("statFiles").textContent = app.items.length;
+  el("statVoice").textContent = app.items.filter(i => i.voice_status?.startsWith("有语音")).length;
+  el("statUnknown").textContent = app.items.filter(i => i.voice_status?.startsWith("未检查")).length;
+  const filtered = filteredItems();
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  app.page = Math.max(0, Math.min(app.page, pages - 1));
+  const selectedPage = filtered.slice(app.page * pageSize, (app.page + 1) * pageSize);
+  el("listCount").textContent = "共 " + filtered.length + " 个文件";
+  el("pageInfo").textContent = "第 " + (app.page + 1) + " / " + pages + " 页";
+  el("prevPage").disabled = app.page <= 0;
+  el("nextPage").disabled = app.page >= pages - 1;
+  if (!filtered.length) {
+    el("demoRows").innerHTML = '<tr class="informational"><td colspan="4" class="loading-cell">' +
+      (app.items.length ? "没有匹配条件的 Demo。试试清除搜索条件。" : "当前没有可显示的 Demo。请先设置目录或放入 .dem 文件。") + "</td></tr>";
+  } else {
+    el("demoRows").innerHTML = selectedPage.map(({ item, index }) => {
+      const folder = item.relative.slice(0, Math.max(0, item.relative.length - item.name.length)).replace(/[\\/]$/, "");
+      const output = item.export_status ? '<span class="badge extra">同名输出 · ' + Number(item.export_wav || 0) + ' WAV</span>' : '<span class="small-muted">未发现</span>';
+      return '<tr data-index="' + index + '" class="' + (item.path === app.selected ? "selected" : "") + '">' +
+        '<td><div class="demo-filename">' + escapeHTML(item.name) + '</div><div class="demo-subpath" title="' + escapeHTML(folder) + '">' + escapeHTML(folder || "根目录") + '</div></td>' +
+        '<td>' + shortBytes(item.size) + '</td><td>' + badgeForVoice(item.voice_status) + '</td><td>' + output + '</td></tr>';
+    }).join("");
+  }
+  renderDetails();
+}
+function detailPair(label, value) { return '<div class="detail-row"><span>' + escapeHTML(label) + '</span><strong>' + escapeHTML(value) + '</strong></div>'; }
+function renderDetails() {
+  const item = app.items.find(i => i.path === app.selected);
+  if (!item) {
+    el("detailsPanel").innerHTML = '<div class="details-placeholder"><div class="placeholder-icon">▤</div><strong>选择一份 Demo</strong><p>点击左侧任一文件，查看语音信息并快捷操作。</p></div>';
+    return;
+  }
+  const scope = app.view;
+  const game = scope === "game";
+  const secondary = game ?
+    (item.installed ? '<button class="btn btn-danger" data-action="uninstall">安全卸载本工具安装的 Demo</button>' : '') +
+    '<button class="btn btn-ghost" data-action="import">复制到素材库</button>' :
+    '<button class="btn btn-ghost" data-action="install">安装到游戏</button>';
+  el("detailsPanel").innerHTML =
+    '<div class="details-eyebrow">SELECTED DEMO</div>' +
+    '<div class="details-title">' + escapeHTML(item.name) + '</div><div class="details-subtitle" title="' + escapeHTML(item.path) + '">' + escapeHTML(item.path) + '</div>' +
+    detailPair("文件大小", shortBytes(item.size)) + detailPair("修改时间", item.modified) +
+    detailPair("语音状态", item.voice_status) + (item.scanned_map ? detailPair("检测到的地图", item.scanned_map) : "") +
+    detailPair("已导出的 WAV", item.export_wav ? item.export_wav + " 个（同名结果）" : "无") +
+    (item.voice_error ? '<p class="input-hint" style="color:#ffc1bc">检测失败：' + escapeHTML(item.voice_error) + '</p>' : "") +
+    '<div class="detail-actions">' +
+    '<button class="btn btn-primary" data-action="analyze">▶ 一键解析 Demo</button>' +
+    '<div class="btn-secondary-row"><button class="btn btn-subtle" data-action="scan">♫ 检查语音</button><button class="btn btn-subtle" data-action="copy">复制路径</button></div>' + secondary +
+    '</div>';
+  el("detailsPanel").querySelectorAll("[data-action]").forEach(b => b.disabled = app.job?.state === "running");
+}
+async function copySelectedPath() {
+  const item = app.items.find(i => i.path === app.selected);
+  if (!item) return;
+  try { await navigator.clipboard.writeText(item.path); toast("Demo 路径已复制"); }
+  catch { toast("无法使用剪贴板，请手动复制右侧完整路径", true); }
+}
+const confirmations = {
+  analyze: "现在解析这份 Demo？大型录像可能需要较长时间，且会写入解析输出目录。",
+  install: "把选中的 Demo 复制到游戏 csgo 目录？如果有同名文件会拒绝覆盖。",
+  uninstall: "确认卸载这份 Demo？工具会先验证原始安装记录和 SHA-256，不会删除被修改的文件。",
+  import: "把这份游戏 Demo 复制到素材库？游戏原文件会保留，已有同名文件不会被覆盖。",
+  "batch-scan": "批量扫描尚未检查的 Demo？会完整读取每一份文件，素材较多时可能需要很久。"
+};
+async function doAction(operation) {
+  if (operation === "copy") return copySelectedPath();
+  if (app.job?.state === "running") { toast("请先完成当前任务", true); return; }
+  const item = app.items.find(i => i.path === app.selected);
+  if (operation !== "batch-scan" && !item) return;
+  if (confirmations[operation] && !window.confirm(confirmations[operation])) return;
+  try {
+    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "" });
+    app.job = started;
+    app.notifiedJob = "";
+    renderTask();
+    renderDetails();
+    startPolling();
+  } catch (e) {
+    toast("操作无法开始：" + e.message, true);
+  }
+}
+function renderTask() {
+  const job = app.job;
+  el("taskPanel").classList.toggle("hidden", !job);
+  if (!job) return;
+  const running = job.state === "running";
+  el("taskIcon").textContent = running ? "◌" : job.state === "done" ? "✓" : "!";
+  el("taskTitle").textContent = (jobTitles[job.operation] || "操作") + (running ? " · 进行中" : job.state === "done" ? " · 已完成" : " · 失败");
+  el("taskText").textContent = job.error || job.message || "正在处理";
+  el("taskProgress").style.width = running ? (job.total ? Math.max(7, Math.round(job.current / job.total * 100)) + "%" : "18%") : "100%";
+  el("taskProgress").style.background = job.state === "error" ? "#f49a9f" : "#72caff";
+  el("dismissTask").classList.toggle("hidden", running);
+  el("batchScan").disabled = running;
+}
+function startPolling() {
+  if (app.refreshTimer) clearInterval(app.refreshTimer);
+  app.refreshTimer = setInterval(pollJob, 1100);
+}
+async function pollJob() {
+  try {
+    const result = await api("/api/job");
+    const previous = app.job;
+    app.job = result.job;
+    renderTask();
+    if (!result.job || result.job.state === "running") return;
+    if (app.refreshTimer) clearInterval(app.refreshTimer);
+    app.refreshTimer = null;
+    if (app.notifiedJob !== result.job.id) {
+      app.notifiedJob = result.job.id;
+      toast(result.job.error || result.job.message, result.job.state === "error");
+      if (app.view === "library" || app.view === "game") await loadDemos(true);
+      else if (app.view === "voice") await loadVoices();
+      else await loadState();
+    }
+    if (previous?.state === "running") renderDetails();
+  } catch (e) {
+    if (app.refreshTimer) clearInterval(app.refreshTimer);
+    app.refreshTimer = null;
+    toast("获取任务状态失败：" + e.message, true);
+  }
+}
+async function loadVoices() {
+  const list = el("voiceList");
+  list.innerHTML = '<div class="loading-cell">正在读取语音索引…</div>';
+  try {
+    const result = await api("/api/exports");
+    const items = result.items || [];
+    if (!items.length) {
+      list.innerHTML = '<div class="voice-card"><h3>暂无语音导出</h3><p class="input-hint">可以先在素材库选择一份 Demo，点击“一键解析 Demo”并将语音模式设为 index。</p></div>';
+      return;
+    }
+    list.innerHTML = items.map(v => {
+      const files = v.Files || [];
+      return '<div class="voice-card"><div class="voice-card-top"><div><h3>' + escapeHTML(v.Demo || "") + '</h3><small>地图：' + escapeHTML(v.Map || "未知") + '</small></div>' +
+        '<span class="badge ' + (v.Packets > 0 ? "yes" : "no") + '">' + (v.Packets > 0 ? "已记录语音包" : "无语音包") + '</span></div>' +
+        '<div class="voice-grid"><span>语音包 <strong>' + Number(v.Packets || 0) + '</strong></span><span>语音片段 <strong>' + Number(v.TurnCount || 0) +
+        '</strong></span><span>WAV 文件 <strong>' + files.length + '</strong></span></div>' +
+        '<div class="file-pills">' + (files.length ? files.map(file => '<span class="file-pill">' + escapeHTML(file) + '</span>').join("") : '<span class="input-hint">尚未导出 WAV；语音索引保存在 voice.json</span>') + '</div>' +
+        '<div class="input-hint" style="overflow-wrap:anywhere">' + escapeHTML(v.Dir || "") + '</div></div>';
+    }).join("");
+  } catch (e) {
+    list.innerHTML = '<div class="voice-card">读取失败：' + escapeHTML(e.message) + '</div>';
+  }
+}
+async function saveSettings(event) {
+  event.preventDefault();
+  if (app.job?.state === "running") { toast("请先完成当前任务", true); return; }
+  const body = {
+    game_dir: el("gameDir").value.trim(), library_dir: el("libraryDir").value.trim(),
+    output_dir: el("outputDir").value.trim(), replay_mode: el("replayMode").value,
+    voice_mode: el("voiceMode").value, voice_extractor: el("voiceExtractor").value.trim()
+  };
+  const btn = el("saveSettings");
+  btn.disabled = true;
+  try {
+    const result = await api("/api/settings", "POST", body);
+    app.config = result.config;
+    fillSettings();
+    el("saveHint").textContent = "✓ 设置已保存到本地";
+    toast("设置已保存，下一次打开 EXE 会自动使用");
+  } catch (e) {
+    el("saveHint").textContent = "保存失败，请检查路径";
+    toast("设置保存失败：" + e.message, true);
+  } finally { btn.disabled = false; }
+}
+async function pickFolderFor(input) {
+  input.disabled = true;
+  try {
+    toast("正在打开 Windows 文件夹选择器…");
+    const result = await api("/api/pick-folder", "POST", { initial: input.value });
+    if (result.path) input.value = result.path;
+  } catch (e) { toast("无法打开文件夹选择器：" + e.message + "。也可以直接粘贴路径。", true); }
+  finally { input.disabled = false; }
+}
+function events() {
+  document.querySelectorAll("[data-view]").forEach(btn => btn.addEventListener("click", () => setView(btn.dataset.view)));
+  el("topSettings").addEventListener("click", () => setView("settings"));
+  el("quickSettingsBtn").addEventListener("click", () => { const from = app.view; setView("settings"); el(from === "game" ? "gameDir" : "libraryDir").focus(); });
+  el("refreshBtn").addEventListener("click", () => loadDemos(true));
+  el("refreshVoices").addEventListener("click", loadVoices);
+  el("searchInput").addEventListener("input", () => { app.page = 0; renderDemos(); });
+  el("voiceFilter").addEventListener("change", () => { app.page = 0; renderDemos(); });
+  el("prevPage").addEventListener("click", () => { app.page--; renderDemos(); });
+  el("nextPage").addEventListener("click", () => { app.page++; renderDemos(); });
+  el("demoRows").addEventListener("click", event => {
+    const row = event.target.closest("tr[data-index]");
+    if (!row) return;
+    const selected = app.items[Number(row.dataset.index)];
+    if (selected) { app.selected = selected.path; renderDemos(); }
+  });
+  el("detailsPanel").addEventListener("click", event => {
+    const action = event.target.closest("button[data-action]");
+    if (action) doAction(action.dataset.action);
+  });
+  el("batchScan").addEventListener("click", () => doAction("batch-scan"));
+  el("dismissTask").addEventListener("click", () => { if (app.job?.state !== "running") { app.job = null; renderTask(); } });
+  el("settingsForm").addEventListener("submit", saveSettings);
+  document.querySelectorAll("[data-pick]").forEach(button => button.addEventListener("click", () => pickFolderFor(el(button.dataset.pick))));
+}
+async function init() {
+  events();
+  try {
+    await loadState();
+    setView("library");
+    const j = await api("/api/job");
+    if (j.job && j.job.state === "running") { app.job = j.job; renderTask(); startPolling(); }
+  } catch (e) {
+    toast("启动失败：" + e.message, true);
+    setView("settings");
+  }
+  setInterval(() => { api("/api/heartbeat", "POST").catch(() => {}); }, 15000);
+}
+init();

@@ -1,0 +1,59 @@
+# Demo Studio — Windows 图形版 EXE
+
+**直接双击**仓库根目录的 **`DemoManager.exe`**。无需 CMD 菜单、无需 Python、无需另外安装 Go，也不必复制 Demo 完整路径。
+
+应用会优先通过系统自带的 **Microsoft Edge 应用窗口** 打开（独立窗口、无浏览器标签栏）；如果电脑没有 Edge，则使用默认浏览器打开本地界面。管理程序的 HTTP 服务**只监听本机 `127.0.0.1`**，不会启动任何互联网服务或上传 Demo；网页静态资源已全部内嵌在 EXE 中。关闭窗口且无运行中的任务后，服务会在空闲一段时间后自动退出。
+
+## 功能
+
+- **Demo 素材库**：指定一次路径（可递归包含多级赛事文件夹），以后直接搜索、筛选并点击 Demo。
+- **游戏 Demo**：查看当前 CS:GO 游戏目录、`replays`、`downloaded_demos` 中的 `.dem`。
+- **语音检测**：点选 Demo 并点击“检查语音”；区分“未检查、有语音包、无语音包、检查失败”。支持一次性批量扫描未检查文件和检测结果缓存。
+- **语音与音轨**：显示解析生成的 `voice.json`、语音包数、片段数量及实际输出的 WAV。
+- **安装 Demo**：点选素材库中的 Demo，点击“安装到游戏”；不会覆盖同名文件。
+- **安全卸载**：仅能卸载本工具在当前游戏目录安装、而且安装后哈希未变化的 Demo，无法清理游戏原有 Demo。
+- **复制 Demo 到素材库**：从游戏内的 Demo 复制，不删除游戏原始文件，重名拒绝覆盖。
+- **一键解析**：点选 Demo 并点击“一键解析”，直接调用原解析器生成 `pregame`、`full` 和可选的语音索引或 WAV。长时间运行期间，页面右下角显示任务状态。
+- **路径和解析设置持久化**：CS:GO 安装目录、素材库目录、结果目录、回放模式、语音模式、外部 csgove.exe 配置都保存在当前 Windows 用户目录。
+
+首次运行进入“目录与设置”，设置游戏目录和 Demo 素材库。可以粘贴路径，也可以点击“浏览…”打开 Windows 的选择文件夹窗口。设置保存到 `%AppData%\MiniDemoEncoder\demo-manager.json`，与命令行版共用。
+
+Windows 10/11 的 Edge 应用模式只是 GUI 展示容器，**它不是网络应用**；无需在线服务。音频解码仍遵循 [VOICE_INTEGRATION.md](VOICE_INTEGRATION.md)：`index` 无需 CELT DLL；`split-full`、`single-full` 需要外部 csgove.exe 与其依赖库，官匹 Demo 常常没有语音数据。
+
+## 已编译的 EXE
+
+主入口：**`DemoManager.exe`**（项目根目录）。
+
+备用相同文件：`build\DemoManager.exe`。
+
+这是已编译的独立 Windows x64 EXE。将它单独复制给朋友即可（对方的 Windows 需要可用的 Edge 或默认浏览器）。无需复制本仓库源码、Go 环境、CSS、JS 或 `.cmd` 文件。若对方需要 WAV 解码，仍须独立准备 `csgove.exe` 和所需 DLL。
+
+此程序是本地未签名的开发版本；Windows 可能显示常见的“未知发布者”提示。建议在受信任的个人电脑上使用。
+
+## 开发者重新编译
+
+开发本地环境需 Go。直接运行仓库根目录的 `Build-DemoManager-GUI.cmd`，或执行：
+
+```powershell
+go build -trimpath -ldflags="-H=windowsgui" -o DemoManager.exe ./cmd/demo-manager-gui
+```
+
+`-H=windowsgui` 使 EXE 双击后不弹出黑色 CMD 窗口。旧 `DemoManager.cmd` 及 `cmd/demo-manager` 仍可作为命令行兼容版本使用。
+
+本地调试（会在终端打印监听的 URL，不自动打开窗口）：
+
+```powershell
+go run ./cmd/demo-manager-gui -no-browser -port 48765
+```
+
+命令行错误和启动异常会记录在 `%AppData%\MiniDemoEncoder\gui.log`。如果启动失败且无终端，会弹出 Windows 错误窗口。
+
+## 安全与注意事项
+
+操作只接受来自用户当前所选**素材库或游戏目录索引内**的常规 `.dem` 文件。后端会再次验证所选路径，不接受来自其他网站的请求；本地 API 使用进程级随机令牌、Origin/Host 检查，以及只绑定环回地址。设置目录不允许素材库与游戏目录互相包含。
+
+GUI 目前不会提供中断正在运行的底层 Demo 解析器操作，所以长时间解析时请保留程序运行。关闭窗口后，后台正在运行的解析会完成，随后空闲超时退出。
+
+游戏测试建议先在临时目录中尝试安装卸载，尤其注意大 Demo 会额外占用磁盘空间。语音扫描判断的是 Demo 内是否有编码语音包，**不等于已经语音转写**，也不能从缺少音频数据的 Demo 中恢复声音。真实游戏录制和回放精度仍需要另行验收。
+
+项目仍按要求**只在本地 Git 提交，不推送到公开仓库**。

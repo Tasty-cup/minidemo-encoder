@@ -1,7 +1,9 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/hx-w/minidemo-encoder)](https://goreportcard.com/report/github.com/hx-w/minidemo-encoder)
 # Mini Demo Encoder
 
-Windows 一键 Demo 管理入口：双击根目录的 `DemoManager.cmd`，即可保存 CS:GO 游戏目录和 Demo 素材库目录、查看语音状态、安全安装/卸载 Demo，并直接选择文件解析。使用说明见 [DEMO_MANAGER.md](DEMO_MANAGER.md)。
+**Windows 图形版（推荐）**：双击根目录的 `DemoManager.exe`，即可在可视化界面中管理 Demo、语音检测和一键解析，不需要命令行或安装 Go。构建命令与使用方式见 [DEMO_MANAGER_GUI.md](DEMO_MANAGER_GUI.md)。
+
+旧版命令行管理菜单仍保留在 `DemoManager.cmd`，详情见 [DEMO_MANAGER.md](DEMO_MANAGER.md)。
 
 此工具用于解析CS:GO Demo文件(.dem)中玩家数据，并输出 [**BotMimic**](https://github.com/peace-maker/botmimic) 可读的bot录制文件(.rec)
 

@@ -1,5 +1,7 @@
 # CS:GO Demo 管理器（Windows）
 
+> 推荐使用新图形版 **`DemoManager.exe`**，不需要输入菜单编号，见 [DEMO_MANAGER_GUI.md](DEMO_MANAGER_GUI.md)。下文的 `DemoManager.cmd` 是保留的旧命令行菜单。
+
 在本仓库根目录**双击 `DemoManager.cmd`**，或在命令行中运行：
 
 ```powershell

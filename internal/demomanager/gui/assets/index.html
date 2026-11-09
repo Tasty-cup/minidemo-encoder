@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="demo-manager-token" content="{{TOKEN}}">
+  <title>CS:GO Demo Studio</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brandmark"><span>CS</span></div>
+      <div><div class="brandname">Demo Studio</div><div class="brandcaption">CS:GO 录像管理</div></div>
+    </div>
+    <div class="section-title">工作空间</div>
+    <nav id="sidebar-nav" aria-label="功能导航">
+      <button class="nav-item active" data-view="library" type="button"><span class="nav-icon">▦</span>Demo 素材库<span class="nav-count" id="libNavCount">—</span></button>
+      <button class="nav-item" data-view="game" type="button"><span class="nav-icon">◈</span>游戏中的 Demo<span class="nav-count" id="gameNavCount">—</span></button>
+      <button class="nav-item" data-view="voice" type="button"><span class="nav-icon">♫</span>语音与音轨</button>
+      <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span>目录与设置</button>
+    </nav>
+    <div class="sidebar-fill"></div>
+    <div class="sidebar-bottom">
+      <div class="status-dot-row"><span class="status-dot"></span>离线本地工具 <span class="version">GUI 1.0</span></div>
+      <div class="sidebar-note">数据只在当前电脑处理，不上传任何 Demo。</div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="breadcrumb"><span>CS:GO</span><span class="crumb-divider">/</span><strong id="breadTitle">Demo 素材库</strong></div>
+      <div class="top-actions">
+        <span class="top-hint" id="topPath" title="当前目录">选择素材库目录后即可开始</span>
+        <button type="button" class="icon-button" id="topSettings" title="目录设置" aria-label="目录设置">⚙</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section id="demoView" class="screen">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow" id="demoEyebrow">LIBRARY · YOUR DEMOS</div>
+            <h1 id="demoTitle">Demo 素材库</h1>
+            <p id="demoSubtitle">浏览本地 Demo，快速检测语音或直接转换为 Bot 回放。</p>
+          </div>
+          <div class="heading-actions">
+            <button type="button" class="btn btn-subtle" id="refreshBtn"><span class="button-symbol">↻</span>刷新列表</button>
+            <button type="button" class="btn btn-primary" id="quickSettingsBtn">＋ 设置目录</button>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><div class="stat-label">Demo 文件</div><div id="statFiles" class="stat-value">—</div><div class="stat-footer">当前目录</div></div>
+          <div class="stat"><div class="stat-label">确认含语音</div><div id="statVoice" class="stat-value">—</div><div class="stat-footer">已检测到语音数据包</div></div>
+          <div class="stat"><div class="stat-label">等待检测</div><div id="statUnknown" class="stat-value">—</div><div class="stat-footer">可选择单个或批量检测</div></div>
+        </div>
+
+        <div class="section-header">
+          <div><h2>文件列表</h2><span class="small-muted" id="listCount">—</span></div>
+          <button type="button" class="btn btn-subtle btn-small" id="batchScan">批量检查未扫描的 Demo</button>
+        </div>
+        <div class="file-toolbar">
+          <div class="searchbox">
+            <span class="search-icon">⌕</span>
+            <input id="searchInput" type="search" placeholder="搜索 Demo 名称、比赛文件夹..." autocomplete="off">
+            <kbd>搜索</kbd>
+          </div>
+          <label class="select-wrap">语音状态
+            <select id="voiceFilter">
+              <option value="all">全部状态</option>
+              <option value="has">有语音包</option>
+              <option value="none">无语音包</option>
+              <option value="unknown">未检查</option>
+              <option value="failed">检查失败</option>
+            </select>
+          </label>
+        </div>
+        <div class="list-layout">
+          <div class="filetable-wrap">
+            <table class="filetable">
+              <thead><tr><th>Demo 文件</th><th>大小</th><th>语音状态</th><th>解析输出</th></tr></thead>
+              <tbody id="demoRows"><tr><td colspan="4" class="loading-cell">正在读取 Demo 列表…</td></tr></tbody>
+            </table>
+            <div class="pagination"><span id="pageInfo">—</span><div><button class="pg-button" id="prevPage" type="button">← 上一页</button><button class="pg-button" id="nextPage" type="button">下一页 →</button></div></div>
+          </div>
+          <div class="details-panel" id="detailsPanel">
+            <div class="details-placeholder"><div class="placeholder-icon">▤</div><strong>选择一份 Demo</strong><p>点击左侧任一文件，查看语音、解析记录与快捷操作。</p></div>
+          </div>
+        </div>
+        <div class="info-footer"><span class="info-circle">i</span> “无语音包”表示 Demo 中没有录制语音数据，不代表当时没人说话。官匹录像可能不包含语音。</div>
+      </section>
+
+      <section id="voiceView" class="screen hidden">
+        <div class="page-heading"><div><div class="eyebrow">VOICE · AUDIO EXPORTS</div><h1>语音与音轨</h1><p>集中查看已经提取的语音索引和 WAV 文件。</p></div><button type="button" class="btn btn-subtle" id="refreshVoices">↻ 刷新</button></div>
+        <div class="feature-note"><span class="feature-icon">♫</span><div><strong>语音包检测 ≠ 语音转文字</strong><p>“index” 模式只保存说话者和时间戳。要导出 WAV，请在设置中选择 split-full 或 single-full，并配置 csgove.exe 解码器。</p></div></div>
+        <div class="voice-list" id="voiceList"><div class="loading-cell">正在读取语音记录…</div></div>
+      </section>
+
+      <section id="settingsView" class="screen hidden">
+        <div class="page-heading"><div><div class="eyebrow">PREFERENCES · WORKSPACE</div><h1>目录与解析设置</h1><p>设置一次，之后打开 EXE 会自动记住，不用复制路径。</p></div></div>
+        <form id="settingsForm" class="settings-grid">
+          <div class="settings-card">
+            <h2>工作目录</h2><p class="card-desc">可以粘贴绝对路径，也可以点击“浏览”选择文件夹。</p>
+            <label class="form-label" for="gameDir">CS:GO 游戏目录</label>
+            <div class="input-row"><input id="gameDir" name="game_dir" placeholder="…\Counter-Strike Global Offensive\csgo"><button class="btn btn-subtle" type="button" data-pick="gameDir">浏览…</button></div>
+            <p class="input-hint">支持选择 CS:GO 安装根目录或其 csgo 子文件夹。不支持 CS2 的 game\csgo。</p>
+            <label class="form-label" for="libraryDir">Demo 素材库目录</label>
+            <div class="input-row"><input id="libraryDir" name="library_dir" placeholder="D:\tool\csgo\demo"><button class="btn btn-subtle" type="button" data-pick="libraryDir">浏览…</button></div>
+            <p class="input-hint">自动扫描素材库中各级子文件夹的 .dem 文件。</p>
+            <label class="form-label" for="outputDir">解析结果输出目录</label>
+            <div class="input-row"><input id="outputDir" name="output_dir"><button class="btn btn-subtle" type="button" data-pick="outputDir">浏览…</button></div>
+          </div>
+          <div class="settings-card">
+            <h2>解析选项</h2><p class="card-desc">这里的模式会用于“一键解析 Demo”。</p>
+            <label class="form-label" for="replayMode">Bot 回放模式</label>
+            <select class="full-select" id="replayMode" name="replay_mode"><option value="all">全部（pregame + full）</option><option value="pregame">pregame · 开局录像</option><option value="full">full · 完整回放</option></select>
+            <label class="form-label" for="voiceMode">语音模式</label>
+            <select class="full-select" id="voiceMode" name="voice_mode"><option value="index">index · 语音索引（无需外部解码器）</option><option value="off">off · 不提取语音</option><option value="split-full">split-full · 各玩家独立 WAV</option><option value="single-full">single-full · 全员混合 WAV</option></select>
+            <label class="form-label" for="voiceExtractor">WAV 解码器路径（可选）</label>
+            <input id="voiceExtractor" name="voice_extractor" placeholder="D:\工具\csgove.exe">
+            <p class="input-hint">只有生成 WAV 时才需要 csgove。留空则尝试从系统 PATH 查找。</p>
+            <div class="settings-save"><button type="submit" class="btn btn-primary btn-large" id="saveSettings">保存设置</button><span id="saveHint">设置仅保存在本机。</span></div>
+          </div>
+        </form>
+        <div class="danger-note"><strong>安全保证</strong>　安装 Demo 不会覆盖同名文件；卸载仅删除此工具安装、且内容未被改动的 Demo。原始素材始终保留。</div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="task-panel hidden" id="taskPanel" role="status" aria-live="polite">
+  <div class="task-icon" id="taskIcon">◌</div>
+  <div class="task-body"><strong id="taskTitle">处理任务中</strong><div id="taskText" class="task-text">正在准备</div><div class="progress-track"><div id="taskProgress" class="progress-bar"></div></div></div>
+  <button id="dismissTask" class="task-dismiss hidden" aria-label="关闭提示">×</button>
+</div>
+<div class="toast-stack" id="toastStack" aria-live="polite"></div>
+</body>
+</html>
