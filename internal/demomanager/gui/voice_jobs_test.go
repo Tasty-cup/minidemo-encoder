@@ -22,6 +22,9 @@ func TestGameVoiceJobsGuardPathModesAndKeepExistingREC(t *testing.T) {
 		{Operation: "voice-install", Scope: "library", Path: demo, Mode: "all"},
 		{Operation: "voice-uninstall", Scope: "library", Path: demo, Mode: "all"},
 		{Operation: "voice-decode", Scope: "installed", Path: demo},
+		{Operation: "entity-audit", Scope: "installed", Path: demo},
+		{Operation: "entity-audit", Scope: "game", Path: demo},
+		{Operation: "entity-audit", Scope: "library", Path: filepath.Join(t.TempDir(), "external.dem")},
 		{Operation: "voice-install", Scope: "game", Path: demo, Mode: "full"},
 		{Operation: "voice-decode", Scope: "library", Path: filepath.Join(t.TempDir(), "external.dem")},
 	} {
@@ -41,5 +44,20 @@ func TestGameVoiceJobsGuardPathModesAndKeepExistingREC(t *testing.T) {
 	after, err := os.ReadFile(rec)
 	if err != nil || string(after) != string(before) {
 		t.Fatal("voice-only decode overwrote an existing REC")
+	}
+	// Existing equipment REC and item data are equally protected: even an
+	// invalid source Demo must fail inside a separate audit job.
+	entity := request(s, http.MethodPost, "/api/jobs",
+		jobRequest{Operation: "entity-audit", Scope: "library", Path: demo}, s.token, "")
+	if entity.Code != http.StatusAccepted {
+		t.Fatalf("entity audit job rejected: %s", entity.Body.String())
+	}
+	entityResult := waitForJob(t, s, decodeResponse(t, entity)["id"].(string))
+	if entityResult.State != "error" {
+		t.Fatalf("fixture has no actual event stream; should fail without touching REC: %+v", entityResult)
+	}
+	latest, err := os.ReadFile(rec)
+	if err != nil || string(latest) != string(before) {
+		t.Fatal("entity audit overwrote the REC")
 	}
 }

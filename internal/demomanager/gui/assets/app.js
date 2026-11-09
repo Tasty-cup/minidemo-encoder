@@ -20,7 +20,7 @@ const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const startup = { started: performance.now(), dismissed: false };
 const pageSize = 20;
 const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
-const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "voice-decode": "仅解码语音 WAV", "replay-install": "安装 Bot Replay 回放", "voice-install": "生成并安装游戏语音", "voice-uninstall": "卸载游戏语音", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
+const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "voice-decode": "仅解码语音 WAV", "entity-audit": "核验武器实体转移", "replay-install": "安装 Bot Replay 回放", "voice-install": "生成并安装游戏语音", "voice-uninstall": "卸载游戏语音", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
 
 function escapeHTML(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -403,6 +403,8 @@ function renderReplayPlan() {
     (voice.decoder_ready && ["missing","index","invalid"].includes(voice.status) &&
      rows.some(row => row.output_ready) ?
       '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-decode">♫ 仅解码分人 WAV（不修改 REC）</button>' : '') +
+    (rows.some(row => row.output_ready) ?
+      '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="entity-audit">⌕ 核验武器实体转移（不修改 REC）</button>' : '') +
     rows.map(row =>
       '<div class="install-mode-row"><div><strong>' + escapeHTML(row.mode) +
       '</strong><span>' + (row.output_ready ? "已有解析目录 · 安装时校验" : "没有解析结果时自动解析") +
@@ -549,6 +551,8 @@ async function doAction(operation, requestedMode = "") {
       if (!window.confirm(confirmation)) return;
     } else if (operation === "voice-decode") {
       if (!window.confirm("仅使用已有回合信息解析语音，并通过 csgove.exe 解码分人 WAV。\n不会重新生成或覆盖 full/pregame REC；原语音索引会在解码成功后被更新，失败会保留旧结果。确定继续？")) return;
+    } else if (operation === "entity-audit") {
+      if (!window.confirm("独立扫描 Demo 的武器实体掉落与拾取关系，将证据写入 entity-audit。\n不会重建 REC、改变真实库存、安装游戏资源或强制任何人拾枪。确定继续？")) return;
     } else if (operation === "voice-install") {
       if (!["full", "pregame"].includes(requestedMode)) {
         toast("请先选择 full 或 pregame 的语音预设", true); return;

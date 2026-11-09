@@ -562,12 +562,14 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 		currentRound *RoundInfo
 		roundDetect  = newRoundDetector()
 		phaseAudit   = newPhaseTracker(opts.Mode, mapName, demoName)
+		entityAudit  = newEntityEquipmentAudit()
 		recErrors    []error
 	)
 
 	applyRoundDecision := func(decision roundStartDecision) {
 		if decision.ResetMatch {
 			phaseAudit.resetSession(decision.Reason)
+			entityAudit = newEntityEquipmentAudit()
 			ilog.WarningLogger.Printf("检测到比赛重启，清理此前候选/已确认回合: %s", decision.Reason)
 			resetDetectedMatchData()
 			currentRound = nil
@@ -581,6 +583,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 		}
 		if decision.DiscardRound > 0 {
 			phaseAudit.discard(decision.DiscardRound, decision.Reason)
+			entityAudit.discardRound(decision.DiscardRound)
 			discardRoundData(decision.DiscardRound)
 			ilog.WarningLogger.Printf("丢弃未进入正式计分的候选回合 round%d: %s", decision.DiscardRound, decision.Reason)
 		}
@@ -673,6 +676,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 
 		currentTick := gs.IngameTick()
 		steamID := e.Player.SteamID64
+		entityAudit.observe(currentRound.roundNum, currentTick, "item_pickup", e.Player, e.Weapon)
 
 		// 记录拾取的槽位
 		key := TickPlayer{currentTick, steamID}
@@ -698,6 +702,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 		currentTick := gs.IngameTick()
 		weaponType := e.Weapon.Type
 		steamID := e.Player.SteamID64
+		entityAudit.observe(currentRound.roundNum, currentTick, "item_drop", e.Player, e.Weapon)
 
 		if isGrenadeType(weaponType) {
 			return
@@ -1513,6 +1518,19 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 		ilog.InfoLogger.Printf("武器转移数据已保存到: %s/weapon_transfers.json (共 %d 条，其中购买阶段 %d 条)",
 			outputBaseDir, countWeaponTransfers(), len(allBuyDrops))
 	}
+
+	// The existing weapon_transfers.json uses time/class/team heuristics. Do
+	// not confuse it with verified same-entity possession changes: the latter
+	// are exported separately and never force mutations of live game weapons.
+	entityEvidence, entityErr := entityAudit.write(
+		filepath.Join(outputBaseDir, "entity_equipment_evidence.json"),
+		mapName, demoName, string(opts.Mode))
+	if entityErr != nil {
+		return fmt.Errorf("save equipment entity evidence: %w", entityErr)
+	}
+	ilog.InfoLogger.Printf("装备实体观察=%d，枪械转移=%d，C4转移=%d，未配对丢弃=%d，未配对拾取=%d",
+		len(entityEvidence.Observations), entityEvidence.WeaponTransfers, entityEvidence.ObjectiveTransfers,
+		entityEvidence.UnpairedDrops, entityEvidence.UnpairedPickups)
 
 	ilog.InfoLogger.Println("\n开始保存玩家信息数据...")
 	err = savePlayersInfo()

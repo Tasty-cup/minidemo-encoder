@@ -24,7 +24,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Operation {
-	case "scan", "analyze", "voice-decode", "replay-install", "voice-install", "voice-uninstall", "replay-adopt", "replay-uninstall", "legacy-uninstall", "import", "batch-scan":
+	case "scan", "analyze", "voice-decode", "entity-audit", "replay-install", "voice-install", "voice-uninstall", "replay-adopt", "replay-uninstall", "legacy-uninstall", "import", "batch-scan":
 	default:
 		writeError(w, http.StatusBadRequest, "未知操作")
 		return
@@ -36,8 +36,8 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 	if (req.Operation == "replay-install" || req.Operation == "voice-install" || req.Operation == "voice-uninstall") && req.Scope != "library" ||
 		(req.Operation == "replay-adopt" || req.Operation == "replay-uninstall" || req.Operation == "legacy-uninstall") && req.Scope != "installed" ||
 		req.Operation == "import" && req.Scope != "game" ||
-		(req.Operation == "analyze" || req.Operation == "voice-decode" || req.Operation == "scan" || req.Operation == "batch-scan") && req.Scope == "installed" ||
-		req.Operation == "voice-decode" && req.Scope != "library" {
+		(req.Operation == "analyze" || req.Operation == "voice-decode" || req.Operation == "entity-audit" || req.Operation == "scan" || req.Operation == "batch-scan") && req.Scope == "installed" ||
+		(req.Operation == "voice-decode" || req.Operation == "entity-audit") && req.Scope != "library" {
 		writeError(w, http.StatusBadRequest, "该操作不支持此来源")
 		return
 	}
@@ -228,6 +228,31 @@ func (s *Service) execute(req jobRequest, id string) {
 		if err == nil {
 			s.updateJob(id, "分人 WAV 解码完成；现在可以在安装预览中生成游戏语音", 1, 1)
 		}
+	case "entity-audit":
+		s.mu.Lock()
+		output := s.config.OutputDir
+		s.mu.Unlock()
+		mapName, demoName, identityErr := parser.ReplayOutputIdentity(req.Path)
+		if identityErr != nil {
+			err = identityErr
+			return
+		}
+		mode := parser.ModeFull
+		if _, statErr := os.Stat(filepath.Join(output, "full", mapName, demoName, "rounds.json")); statErr != nil {
+			mode = parser.ModePreGame
+			if _, preErr := os.Stat(filepath.Join(output, "pregame", mapName, demoName, "rounds.json")); preErr != nil {
+				err = errors.New("请先解析此 Demo 的 full 或 pregame 正式回合")
+				return
+			}
+		}
+		s.updateJob(id, "正在扫描同一武器实体的掉落/拾取证据，不改变已有 REC…", 0, 1)
+		var result parser.EntityEquipmentEvidence
+		result, err = parser.AnalyzeEntityEquipmentOnly(req.Path, output, mode)
+		if err == nil {
+			s.updateJob(id, fmt.Sprintf(
+				"观察 %d 个装备事件；同实体确认枪械转移 %d 次、C4 转移 %d 次；未配对掉落 %d 次、拾取 %d 次（不等于无人拾枪）；见 entity-audit",
+				len(result.Observations), result.WeaponTransfers, result.ObjectiveTransfers, result.UnpairedDrops, result.UnpairedPickups), 1, 1)
+		}
 	case "replay-install":
 		err = s.installReplay(req, id)
 	case "voice-install":
@@ -358,6 +383,8 @@ func operationLabel(op string) string {
 		return "解析 Demo"
 	case "voice-decode":
 		return "仅解码 Demo 语音"
+	case "entity-audit":
+		return "核验 Demo 武器实体转移"
 	case "voice-install":
 		return "安装游戏语音"
 	case "voice-uninstall":
