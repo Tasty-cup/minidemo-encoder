@@ -10,6 +10,27 @@ import (
 	"testing"
 )
 
+func TestVoiceWAVSteamIDSupportsCsgoveFileNames(t *testing.T) {
+	for _, tt := range []struct {
+		filename string
+		want     uint64
+	}{
+		{"76561198000000001.wav", 76561198000000001},
+		{"sp1cay_AWP_Penta_1Bullet5Kills_inferno_tick-123000_AlienWalker_76561198873768963.wav", 76561198873768963},
+		{"match_A_Slurpie_76561197993490770.wav", 76561197993490770},
+		{"76561198000000001", 76561198000000001},
+	} {
+		got, err := voiceWAVSteamID(tt.filename)
+		if err != nil || got != tt.want {
+			t.Errorf("%q: got %d, %v; want %d", tt.filename, got, err, tt.want)
+		}
+	}
+	for _, name := range []string{"match.wav", "demo_123.wav", "match_76561198000000001_name.wav", "match_7656119800000000x.wav"} {
+		if got, err := voiceWAVSteamID(name); err == nil {
+			t.Errorf("malformed WAV ID accepted: %s -> %d", name, got)
+		}
+	}
+}
 func TestInstallVoicePackPublishesPerSpeakerMP3Atomically(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -20,7 +41,7 @@ func TestInstallVoicePackPublishesPerSpeakerMP3Atomically(t *testing.T) {
 	if err := os.MkdirAll(manifestRoot, 0755); err != nil {
 		t.Fatal(err)
 	}
-	wavName := "76561198000000001.wav"
+	wavName := "match_Alice_With_Underscores_76561198000000001.wav"
 	wavPath := filepath.Join(manifestRoot, wavName)
 	cmd := exec.Command(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", wavPath)
 	if out, err := cmd.CombinedOutput(); err != nil {

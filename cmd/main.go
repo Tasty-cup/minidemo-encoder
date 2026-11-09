@@ -16,7 +16,12 @@ func main() {
 	voiceMode := flag.String("voice", "off", "voice output: off, index, split-full, or single-full (opt-in)")
 	voiceExtractor := flag.String("voice-extractor", "", "path to csgove executable for WAV output (or find csgove in PATH)")
 	entityAuditOnly := flag.Bool("audit-entities-only", false, "audit weapon entity transfers from existing rounds.json without rewriting any REC files")
+	voiceOnly := flag.Bool("voice-only", false, "decode voice using existing rounds.json; never rebuild REC")
 	flag.Parse()
+	if *entityAuditOnly && *voiceOnly {
+		log.Print("-voice-only and -audit-entities-only cannot be combined")
+		os.Exit(2)
+	}
 
 	if *entityAuditOnly {
 		auditMode := iparser.PlaybackMode(*mode)
@@ -33,7 +38,11 @@ func main() {
 		return
 	}
 
-	if err := iparser.Run(*file, iparser.Options{
+	run := iparser.Run
+	if *voiceOnly {
+		run = iparser.RunVoiceOnly
+	}
+	if err := run(*file, iparser.Options{
 		Mode: iparser.PlaybackMode(*mode), OutputRoot: *output, MapName: *mapName,
 		Voice: iparser.VoiceMode(*voiceMode), VoiceExtractor: *voiceExtractor,
 	}); err != nil {

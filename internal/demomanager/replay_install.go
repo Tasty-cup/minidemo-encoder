@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hx-w/minidemo-encoder/internal/parser"
@@ -451,6 +453,26 @@ func scanInstalledReplay(root string) ([]ReplayFile, error) {
 	return files, nil
 }
 
+// renameReplayWithRetry tolerates brief Windows sharing locks (e.g. a
+// scanning process closing a directory handle). A persistent game/plugin
+// handle must be released by its owner: never force-remove or mutate REC.
+func renameReplayWithRetry(source, target string) error {
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		err = os.Rename(source, target)
+		if err == nil {
+			return nil
+		}
+		if runtime.GOOS != "windows" || (!errors.Is(err, syscall.Errno(5)) && !errors.Is(err, syscall.Errno(32))) {
+			return err
+		}
+		if attempt < 5 {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return err
+}
+
 // UninstallReplay removes only an unchanged directory owned by this manager.
 // A rename-to-trash keeps the visible demo unavailable while registry updates.
 func (c *Config) UninstallReplay(destination, configPath string) error {
@@ -473,7 +495,7 @@ func (c *Config) UninstallReplay(destination, configPath string) error {
 	if err := os.Remove(trash); err != nil {
 		return err
 	}
-	if err := os.Rename(rec.Destination, trash); err != nil {
+	if err := renameReplayWithRetry(rec.Destination, trash); err != nil {
 		return fmt.Errorf("无法卸载回放：目录重命名失败，原回放保持不变：%w。请退出 CS:GO 和服务器，关闭占用 REC 的程序后重试；不会强制删除", err)
 	}
 	delete(c.ReplayInstalls, key)

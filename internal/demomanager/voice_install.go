@@ -147,6 +147,23 @@ func verifyVoicePath(root, target string, required bool) error {
 	return nil
 }
 
+// voiceWAVSteamID accepts both the older SteamID64.wav format and the
+// upstream csgove split-full format: <demo>_<player>_<SteamID64>.wav.
+// Player names can contain underscores, so only the final suffix is an ID.
+func voiceWAVSteamID(filename string) (uint64, error) {
+	stem := strings.TrimSuffix(filename, filepath.Ext(filename))
+	if i := strings.LastIndexByte(stem, '_'); i >= 0 {
+		stem = stem[i+1:]
+	}
+	if len(stem) != 17 {
+		return 0, errors.New("文件名末尾缺少 17 位 SteamID64")
+	}
+	steamID, err := strconv.ParseUint(stem, 10, 64)
+	if err != nil || steamID == 0 {
+		return 0, errors.New("文件名 SteamID64 无效")
+	}
+	return steamID, nil
+}
 func voiceFFmpeg() (string, error) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -243,11 +260,14 @@ func (c *Config) InstallVoicePack(ctx context.Context, demoPath string, mode par
 		if !validDemoWAV(srcRoot, name) {
 			return VoiceInstallResult{}, fmt.Errorf("WAV 不可用：%s", name)
 		}
-		idStr := strings.TrimSuffix(name, filepath.Ext(name))
-		steamID, err := strconv.ParseUint(idStr, 10, 64)
-		if err == nil && steamID != 0 {
-			wavByID[steamID] = filepath.Join(srcRoot, name)
+		steamID, err := voiceWAVSteamID(name)
+		if err != nil {
+			return VoiceInstallResult{}, fmt.Errorf("无法识别分人 WAV 的 SteamID64（%s）：%w", name, err)
 		}
+		if previous, exists := wavByID[steamID]; exists {
+			return VoiceInstallResult{}, fmt.Errorf("同一 SteamID64 存在多个分人 WAV（%s、%s），拒绝误配语音", filepath.Base(previous), name)
+		}
+		wavByID[steamID] = filepath.Join(srcRoot, name)
 	}
 	if len(wavByID) == 0 {
 		return VoiceInstallResult{}, errors.New("解码器没有生成以 SteamID64 命名的分人 WAV，无法配对语音")

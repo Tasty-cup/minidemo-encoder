@@ -14,6 +14,17 @@ Demo Studio 的 **index** 只包含语音包、说话者、回合与时间轴，
 
 **游戏内需要重新载图或重启回放才会重新加载该声音清单。安装 REC 不代表安装了语音**：REC 与声音是两个独立的安装操作。
 
+## 已解析 REC 的单独语音补装
+
+Windows 官方 csgove 3.1.6 的发布包需要 `csgove.exe`、`tier0.dll`、`vaudio_celt.dll`、`opus.dll` 同处一个目录。设置页面可直接选择 `csgove.exe`；没有 WAV 时，在语音页点击“仅解码分人 WAV（不改 REC）”。不要通过重新解析整份 Demo 去覆盖只读 REC。
+
+命令行同样支持：
+
+```powershell
+go run ./cmd -voice-only -file "C:\path\match.dem" -mode full -output "output" -voice split-full -voice-extractor "C:\path\csgove.exe"
+```
+
+官方 csgove 输出的分人文件名可能是 `<Demo>_<玩家名>_<SteamID64>.wav`，并非只有 `<SteamID64>.wav`。语音安装管理现兼容两种格式，使用最后的 SteamID64 绑定说话者；若同一个 SteamID 对应多个 WAV，则拒绝猜测使用哪份音轨。单独解码成功后再安装音频，full / pregame 仍分别管理，其他玩家不下载声音时仍无法听到 MP3 路径播放。
 ## 不要求别人下载声音
 
 BetterBots 中 sm_botrec_voice_downloads 默认为 **0**，不再把这些自定义声音文件加入下载表，其他玩家可以不因 Bot Replay 音频被要求下载。改成 1 会恢复主动客户端下载。这个 ConVar 不能把服务器的声音本身传递给客户端：现有 EmitSound 只发送路径，没有对应 MP3/WAV 的客户端无法听到这段语音。若希望所有人都无需下载却能听见，就必须另外设计语音数据流通道，而不是只更改下载表。
