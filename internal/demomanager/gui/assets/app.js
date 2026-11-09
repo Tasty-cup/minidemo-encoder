@@ -2,10 +2,10 @@
 
 const token = document.querySelector('meta[name="demo-manager-token"]').content;
 const el = id => document.getElementById(id);
-const app = { view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0, job: null, refreshTimer: null, notifiedJob: "" };
+const app = { view: "library", config: null, items: [], selected: "", page: 0, loadSeq: 0, job: null, refreshTimer: null, notifiedJob: "", installMode: "all" };
 const pageSize = 20;
-const titles = { library: "Demo 素材库", game: "游戏中的 Demo", voice: "语音与音轨", settings: "目录与设置" };
-const jobTitles = { scan: "检查语音", analyze: "解析 Demo", install: "安装 Demo", uninstall: "安全卸载", import: "保存到素材库", "batch-scan": "批量检查语音" };
+const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
+const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "replay-install": "安装 Bot Replay 回放", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
 
 function escapeHTML(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -47,6 +47,7 @@ function setView(name) {
   el("breadTitle").textContent = titles[name];
   document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
   el("demoView").classList.toggle("hidden", name !== "library" && name !== "game");
+  el("installedView").classList.toggle("hidden", name !== "installed");
   el("voiceView").classList.toggle("hidden", name !== "voice");
   el("settingsView").classList.toggle("hidden", name !== "settings");
 
@@ -65,6 +66,9 @@ function setView(name) {
     app.page = 0;
     app.selected = "";
     loadDemos();
+  } else if (name === "installed") {
+    el("topPath").textContent = app.config?.game_dir || "尚未选择游戏目录";
+    loadInstalled();
   } else if (name === "voice") {
     el("topPath").textContent = app.config?.output_dir || "";
     loadVoices();
@@ -156,21 +160,28 @@ function renderDetails() {
   const scope = app.view;
   const game = scope === "game";
   const secondary = game ?
-    (item.installed ? '<button class="btn btn-danger" data-action="uninstall">安全卸载本工具安装的 Demo</button>' : '') +
     '<button class="btn btn-ghost" data-action="import">复制到素材库</button>' :
-    '<button class="btn btn-ghost" data-action="install">安装到游戏</button>';
+    '<label class="form-label install-label" for="installMode">安装到 bot_replay 的回放模式</label>' +
+    '<select id="installMode" class="full-select install-select">' +
+    '<option value="all">full + pregame（全部）</option><option value="full">仅 full（完整回合）</option><option value="pregame">仅 pregame（开局）</option></select>' +
+    '<button class="btn btn-ghost" data-action="replay-install">▣ 安装到 Bot Replay</button>';
   el("detailsPanel").innerHTML =
     '<div class="details-eyebrow">SELECTED DEMO</div>' +
     '<div class="details-title">' + escapeHTML(item.name) + '</div><div class="details-subtitle" title="' + escapeHTML(item.path) + '">' + escapeHTML(item.path) + '</div>' +
     detailPair("文件大小", shortBytes(item.size)) + detailPair("修改时间", item.modified) +
     detailPair("语音状态", item.voice_status) + (item.scanned_map ? detailPair("检测到的地图", item.scanned_map) : "") +
     detailPair("已导出的 WAV", item.export_wav ? item.export_wav + " 个（同名结果）" : "无") +
-    (item.voice_error ? '<p class="input-hint" style="color:#ffc1bc">检测失败：' + escapeHTML(item.voice_error) + '</p>' : "") +
+    (item.voice_error ? '<p class="input-hint error-hint">检测失败：' + escapeHTML(item.voice_error) + '</p>' : "") +
     '<div class="detail-actions">' +
     '<button class="btn btn-primary" data-action="analyze">▶ 一键解析 Demo</button>' +
     '<div class="btn-secondary-row"><button class="btn btn-subtle" data-action="scan">♫ 检查语音</button><button class="btn btn-subtle" data-action="copy">复制路径</button></div>' + secondary +
     '</div>';
   el("detailsPanel").querySelectorAll("[data-action]").forEach(b => b.disabled = app.job?.state === "running");
+  const select = el("installMode");
+  if (select) {
+    select.value = app.installMode;
+    select.addEventListener("change", () => { app.installMode = select.value; });
+  }
 }
 async function copySelectedPath() {
   const item = app.items.find(i => i.path === app.selected);
@@ -180,8 +191,10 @@ async function copySelectedPath() {
 }
 const confirmations = {
   analyze: "现在解析这份 Demo？大型录像可能需要较长时间，且会写入解析输出目录。",
-  install: "把选中的 Demo 复制到游戏 csgo 目录？如果有同名文件会拒绝覆盖。",
-  uninstall: "确认卸载这份 Demo？工具会先验证原始安装记录和 SHA-256，不会删除被修改的文件。",
+  "replay-install": "把所选模式的 REC 和配套数据安装到 bot_replay？缺少解析结果时会自动解析。不会覆盖已有回放。",
+  "replay-adopt": "将这个游戏中已有的回放纳入管理？工具会验证格式并记录所有文件的哈希。此时不会移动或删除回放。",
+  "replay-uninstall": "确认卸载该模式的 Bot Replay 回放？文件有修改或出现额外文件时会拒绝删除。",
+  "legacy-uninstall": "移除旧版工具复制进游戏的 .dem？原始素材库文件将保留。",
   import: "把这份游戏 Demo 复制到素材库？游戏原文件会保留，已有同名文件不会被覆盖。",
   "batch-scan": "批量扫描尚未检查的 Demo？会完整读取每一份文件，素材较多时可能需要很久。"
 };
@@ -192,7 +205,7 @@ async function doAction(operation) {
   if (operation !== "batch-scan" && !item) return;
   if (confirmations[operation] && !window.confirm(confirmations[operation])) return;
   try {
-    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "" });
+    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "", mode: operation === "replay-install" ? app.installMode : "" });
     app.job = started;
     app.notifiedJob = "";
     renderTask();
@@ -232,6 +245,7 @@ async function pollJob() {
       app.notifiedJob = result.job.id;
       toast(result.job.error || result.job.message, result.job.state === "error");
       if (app.view === "library" || app.view === "game") await loadDemos(true);
+      else if (app.view === "installed") await loadInstalled();
       else if (app.view === "voice") await loadVoices();
       else await loadState();
     }
@@ -259,10 +273,77 @@ async function loadVoices() {
         '<div class="voice-grid"><span>语音包 <strong>' + Number(v.Packets || 0) + '</strong></span><span>语音片段 <strong>' + Number(v.TurnCount || 0) +
         '</strong></span><span>WAV 文件 <strong>' + files.length + '</strong></span></div>' +
         '<div class="file-pills">' + (files.length ? files.map(file => '<span class="file-pill">' + escapeHTML(file) + '</span>').join("") : '<span class="input-hint">尚未导出 WAV；语音索引保存在 voice.json</span>') + '</div>' +
-        '<div class="input-hint" style="overflow-wrap:anywhere">' + escapeHTML(v.Dir || "") + '</div></div>';
+        '<div class="input-hint wordwrap">' + escapeHTML(v.Dir || "") + '</div></div>';
     }).join("");
   } catch (e) {
     list.innerHTML = '<div class="voice-card">读取失败：' + escapeHTML(e.message) + '</div>';
+  }
+}
+async function loadInstalled() {
+  const managedPanel = el("installedList");
+  const legacyPanel = el("legacyInstalls");
+  const otherPanel = el("unmanagedList");
+  managedPanel.textContent = "正在读取 Bot Replay 安装记录…";
+  try {
+    const data = await api("/api/installed");
+    const records = data.replays || [];
+    const oldCopies = data.legacy_demos || [];
+    const others = (data.existing || []).filter(item => !item.managed);
+    el("installedNavCount").textContent = records.length;
+
+    managedPanel.innerHTML = records.length ? records.map((item, index) =>
+      '<div class="voice-card"><div class="voice-card-top"><div><h3>' + escapeHTML(item.demo) + '</h3><small>' +
+      escapeHTML(item.map) + ' · ' + escapeHTML(item.mode) + '</small></div><span class="badge yes">受管回放</span></div>' +
+      '<div class="voice-grid"><span>模式 <strong>' + escapeHTML(item.mode) +
+      '</strong></span><span>文件 <strong>' + (item.files || []).length + '</strong></span></div>' +
+      '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<button type="button" class="btn btn-danger btn-small" data-uninstall="replay-uninstall" data-record="' + index +
+      '">卸载此模式</button></div>'
+    ).join("") : '<div class="voice-card"><h3>暂无受管回放</h3><p class="input-hint">从素材库安装 full / pregame，或在下方将已有预设纳入管理。</p></div>';
+
+    const warning = data.scan_error
+      ? '<div class="voice-card">读取游戏预设失败：' + escapeHTML(data.scan_error) + '</div>' : '';
+    otherPanel.innerHTML = warning + (others.length ? others.map((item, index) =>
+      '<div class="voice-card"><div class="voice-card-top"><div><h3>' + escapeHTML(item.demo) +
+      '</h3><small>' + escapeHTML(item.map) + ' · ' + escapeHTML(item.mode) +
+      '</small></div><span class="badge warn">未管理</span></div>' +
+      '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<button type="button" class="btn btn-subtle btn-small" data-uninstall="replay-adopt" data-record="' + index +
+      '">验证并纳入管理</button></div>'
+    ).join("") : '<div class="input-hint">没有其他 full / pregame 回放。</div>');
+
+    legacyPanel.innerHTML = oldCopies.length ? oldCopies.map((item, index) =>
+      '<div class="voice-card"><div class="voice-card-top"><div><h3>' +
+      escapeHTML(item.destination.split(/[\\/]/).pop()) +
+      '</h3><small>旧版复制到游戏根目录的 .dem</small></div><span class="badge warn">旧版</span></div>' +
+      '<p class="input-hint record-path">' + escapeHTML(item.destination) + '</p>' +
+      '<button type="button" class="btn btn-danger btn-small" data-uninstall="legacy-uninstall" data-record="' +
+      index + '">清理旧版复制</button></div>'
+    ).join("") : '<div class="input-hint">无需清理旧版复制记录。</div>';
+    app.installed = { records, old: oldCopies, others };
+  } catch (e) {
+    managedPanel.textContent = "读取安装记录失败：" + e.message;
+    otherPanel.textContent = "";
+    legacyPanel.textContent = "";
+    toast("无法读取 Bot Replay 安装列表：" + e.message, true);
+  }
+}
+async function uninstallManaged(event) {
+  const button = event.target.closest("button[data-uninstall]");
+  if (!button || app.job?.state === "running") return;
+  const op = button.dataset.uninstall;
+  const items = op === "replay-uninstall" ? app.installed?.records :
+    op === "replay-adopt" ? app.installed?.others : app.installed?.old;
+  const record = items?.[Number(button.dataset.record)];
+  if (!record || !window.confirm(confirmations[op])) return;
+  try {
+    const job = await api("/api/jobs", "POST", { operation: op, scope: "installed", path: record.destination });
+    app.job = job;
+    app.notifiedJob = "";
+    renderTask();
+    startPolling();
+  } catch (e) {
+    toast("操作失败：" + e.message, true);
   }
 }
 async function saveSettings(event) {
@@ -301,6 +382,10 @@ function events() {
   el("quickSettingsBtn").addEventListener("click", () => { const from = app.view; setView("settings"); el(from === "game" ? "gameDir" : "libraryDir").focus(); });
   el("refreshBtn").addEventListener("click", () => loadDemos(true));
   el("refreshVoices").addEventListener("click", loadVoices);
+  el("refreshInstalled").addEventListener("click", loadInstalled);
+  el("installedList").addEventListener("click", uninstallManaged);
+  el("unmanagedList").addEventListener("click", uninstallManaged);
+  el("legacyInstalls").addEventListener("click", uninstallManaged);
   el("searchInput").addEventListener("input", () => { app.page = 0; renderDemos(); });
   el("voiceFilter").addEventListener("change", () => { app.page = 0; renderDemos(); });
   el("prevPage").addEventListener("click", () => { app.page--; renderDemos(); });

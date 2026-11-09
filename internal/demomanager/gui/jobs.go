@@ -20,25 +20,57 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Operation {
-	case "scan", "analyze", "install", "uninstall", "import", "batch-scan":
+	case "scan", "analyze", "replay-install", "replay-adopt", "replay-uninstall", "legacy-uninstall", "import", "batch-scan":
 	default:
 		writeError(w, http.StatusBadRequest, "未知操作")
 		return
 	}
-	if req.Scope != "library" && req.Scope != "game" {
+	if req.Scope != "library" && req.Scope != "game" && req.Scope != "installed" {
 		writeError(w, http.StatusBadRequest, "请选择素材库或游戏 Demo")
 		return
 	}
-	if req.Operation == "install" && req.Scope != "library" ||
-		req.Operation == "uninstall" && req.Scope != "game" ||
-		req.Operation == "import" && req.Scope != "game" {
+	if req.Operation == "replay-install" && req.Scope != "library" ||
+		(req.Operation == "replay-adopt" || req.Operation == "replay-uninstall" || req.Operation == "legacy-uninstall") && req.Scope != "installed" ||
+		req.Operation == "import" && req.Scope != "game" ||
+		(req.Operation == "analyze" || req.Operation == "scan" || req.Operation == "batch-scan") && req.Scope == "installed" {
 		writeError(w, http.StatusBadRequest, "该操作不支持此来源")
 		return
 	}
 	// Resolve the path from a fresh validated directory listing. The web
 	// page cannot use arbitrary file system paths as action arguments.
 	s.mu.Lock()
-	if req.Operation != "batch-scan" {
+	if req.Operation == "replay-uninstall" {
+		if _, ok := s.config.ReplayInstalls[managerPathKey(req.Path)]; !ok {
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "找不到本工具安装的回放记录")
+			return
+		}
+	} else if req.Operation == "replay-adopt" {
+		existing, err := s.config.ExistingReplays()
+		if err != nil {
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		found := false
+		for _, item := range existing {
+			if managerPathKey(item.Destination) == managerPathKey(req.Path) && !item.Managed {
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "回放不是当前游戏中的未管理预设")
+			return
+		}
+	} else if req.Operation == "legacy-uninstall" {
+		if _, ok := s.config.Installs[managerPathKey(req.Path)]; !ok {
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "找不到旧版 .dem 安装记录")
+			return
+		}
+	} else if req.Operation != "batch-scan" {
 		item, err := s.chosenItem(req.Scope, req.Path)
 		if err != nil {
 			s.mu.Unlock()
@@ -55,6 +87,10 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
+	if req.Operation == "replay-install" && req.Mode != "all" && req.Mode != "full" && req.Mode != "pregame" {
+		writeError(w, http.StatusBadRequest, "请选择 full、pregame 或全部")
+		return
+	}
 	id, err := randomSecret()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -159,22 +195,31 @@ func (s *Service) execute(req jobRequest, id string) {
 		if err == nil {
 			s.updateJob(id, "解析完成，输出已写入："+options.OutputRoot, 1, 1)
 		}
-	case "install":
-		s.updateJob(id, "正在复制 Demo 到游戏目录…", 0, 1)
+	case "replay-install":
+		err = s.installReplay(req, id)
+	case "replay-adopt":
+		s.updateJob(id, "正在校验已有回放并登记文件哈希…", 0, 1)
 		s.mu.Lock()
-		var output string
-		output, err = s.config.InstallDemo(req.Path, s.configPath)
+		err = s.config.AdoptReplay(req.Path, s.configPath)
 		s.mu.Unlock()
 		if err == nil {
-			s.updateJob(id, "安装成功："+output, 1, 1)
+			s.updateJob(id, "已纳入管理。现在可单独卸载此模式。", 1, 1)
 		}
-	case "uninstall":
-		s.updateJob(id, "正在验证文件哈希并安全卸载…", 0, 1)
+	case "replay-uninstall":
+		s.updateJob(id, "正在验证回放文件哈希…", 0, 1)
+		s.mu.Lock()
+		err = s.config.UninstallReplay(req.Path, s.configPath)
+		s.mu.Unlock()
+		if err == nil {
+			s.updateJob(id, "已从 bot_replay 卸载此模式的回放", 1, 1)
+		}
+	case "legacy-uninstall":
+		s.updateJob(id, "正在卸载旧版 .dem 复制记录…", 0, 1)
 		s.mu.Lock()
 		err = s.config.UninstallDemo(req.Path, s.configPath)
 		s.mu.Unlock()
 		if err == nil {
-			s.updateJob(id, "已卸载（素材库源文件保留）", 1, 1)
+			s.updateJob(id, "旧版 .dem 已安全卸载", 1, 1)
 		}
 	case "import":
 		s.updateJob(id, "正在复制游戏 Demo 到素材库…", 0, 1)
@@ -253,10 +298,14 @@ func operationLabel(op string) string {
 		return "语音检测"
 	case "analyze":
 		return "解析 Demo"
-	case "install":
-		return "安装 Demo"
-	case "uninstall":
-		return "卸载 Demo"
+	case "replay-install":
+		return "安装 Bot Replay 回放"
+	case "replay-adopt":
+		return "管理已存在的回放"
+	case "replay-uninstall":
+		return "卸载 Bot Replay 回放"
+	case "legacy-uninstall":
+		return "卸载旧版 .dem"
 	case "import":
 		return "保存游戏 Demo"
 	case "batch-scan":

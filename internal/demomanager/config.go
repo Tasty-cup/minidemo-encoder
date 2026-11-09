@@ -41,6 +41,7 @@ type Config struct {
 	VoiceExtractor string                   `json:"voice_extractor,omitempty"`
 	VoiceScans     map[string]VoiceScan     `json:"voice_scans"`
 	Installs       map[string]InstalledDemo `json:"managed_installs"`
+	ReplayInstalls map[string]ReplayInstall `json:"bot_replay_installs"`
 }
 
 // Keep user-specific paths out of Git and the public project directory.
@@ -54,11 +55,12 @@ func DefaultConfigPath() (string, error) {
 
 func DefaultConfig(projectDir string) *Config {
 	return &Config{
-		OutputDir:  filepath.Join(projectDir, "output"),
-		ReplayMode: parser.ModeAll,
-		VoiceMode:  parser.VoiceIndex,
-		VoiceScans: map[string]VoiceScan{},
-		Installs:   map[string]InstalledDemo{},
+		OutputDir:      filepath.Join(projectDir, "output"),
+		ReplayMode:     parser.ModeAll,
+		VoiceMode:      parser.VoiceIndex,
+		VoiceScans:     map[string]VoiceScan{},
+		Installs:       map[string]InstalledDemo{},
+		ReplayInstalls: map[string]ReplayInstall{},
 	}
 }
 
@@ -79,6 +81,9 @@ func Load(path, projectDir string) (*Config, error) {
 	}
 	if c.Installs == nil {
 		c.Installs = map[string]InstalledDemo{}
+	}
+	if c.ReplayInstalls == nil {
+		c.ReplayInstalls = map[string]ReplayInstall{}
 	}
 	if c.OutputDir == "" {
 		c.OutputDir = filepath.Join(projectDir, "output")

@@ -20,6 +20,7 @@
     <nav id="sidebar-nav" aria-label="功能导航">
       <button class="nav-item active" data-view="library" type="button"><span class="nav-icon">▦</span>Demo 素材库<span class="nav-count" id="libNavCount">—</span></button>
       <button class="nav-item" data-view="game" type="button"><span class="nav-icon">◈</span>游戏中的 Demo<span class="nav-count" id="gameNavCount">—</span></button>
+      <button class="nav-item" data-view="installed" type="button"><span class="nav-icon">▣</span>已安装的 Bot Replay<span class="nav-count" id="installedNavCount">—</span></button>
       <button class="nav-item" data-view="voice" type="button"><span class="nav-icon">♫</span>语音与音轨</button>
       <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span>目录与设置</button>
     </nav>
@@ -92,6 +93,18 @@
           </div>
         </div>
         <div class="info-footer"><span class="info-circle">i</span> “无语音包”表示 Demo 中没有录制语音数据，不代表当时没人说话。官匹录像可能不包含语音。</div>
+      </section>
+
+      <section id="installedView" class="screen hidden">
+        <div class="page-heading"><div><div class="eyebrow">DEPLOYMENTS · BOT REPLAY</div><h1>已安装的回放</h1><p>查看部署在 SourceMod 的 full / pregame 回放，按模式安全卸载。</p></div><button type="button" class="btn btn-subtle" id="refreshInstalled">↻ 刷新</button></div>
+        <div class="feature-note"><span class="feature-icon">▣</span><div><strong>卸载不会删除素材库或解析结果</strong><p>只移除本管理器记录且文件内容没有变化的回放目录。手动加入的预设不会被覆盖或误删。游戏插件将在重新选图/新回合后重新读取目录。</p></div></div>
+        <div id="installedList" class="voice-list"><div class="loading-cell">正在读取安装记录…</div></div>
+        <h2 class="installed-subhead">游戏中已有的其他回放</h2>
+        <p class="input-hint installed-note">手动安装的预设不会被直接删除。可以先选择“纳入管理”，工具验证格式并记录文件哈希后，才允许安全卸载。</p>
+        <div id="unmanagedList" class="voice-list"></div>
+        <h2 class="installed-subhead">旧版 .dem 安装记录</h2>
+        <div class="input-hint installed-note">此前的 CMD 菜单曾直接把 .dem 复制到游戏目录。这里可以安全清理那些旧记录，它们不属于 Bot Replay 回放。</div>
+        <div id="legacyInstalls" class="voice-list"></div>
       </section>
 
       <section id="voiceView" class="screen hidden">

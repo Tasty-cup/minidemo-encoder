@@ -170,28 +170,22 @@ func TestGuiSettingSaveAndDemoListing(t *testing.T) {
 	}
 }
 
-func TestGuiInstallAndUninstallJob(t *testing.T) {
+func TestGuiLegacyUninstallJob(t *testing.T) {
 	s, _, source, game := guiFixture(t)
 	outside := filepath.Join(t.TempDir(), "private.dem")
 	_ = os.WriteFile(outside, []byte("data"), 0644)
-	invalid := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "install", Scope: "library", Path: outside}, s.token, "")
+	invalid := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "replay-install", Scope: "library", Path: outside, Mode: "all"}, s.token, "")
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatal("GUI accepted outside-source install")
 	}
-	invalidAction := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "uninstall", Scope: "library", Path: source}, s.token, "")
+	invalidAction := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "legacy-uninstall", Scope: "library", Path: source}, s.token, "")
 	if invalidAction.Code != http.StatusBadRequest {
 		t.Fatal("GUI accepted uninstalls from library")
 	}
-	start := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "install", Scope: "library", Path: source}, s.token, "")
-	if start.Code != http.StatusAccepted {
-		t.Fatalf("install rejected: %s", start.Body.String())
+	target, err := s.config.InstallDemo(source, s.configPath)
+	if err != nil {
+		t.Fatalf("prepare legacy install: %v", err)
 	}
-	id := decodeResponse(t, start)["id"].(string)
-	job := waitForJob(t, s, id)
-	if job.State != "done" {
-		t.Fatalf("install error: %+v", job)
-	}
-	target := filepath.Join(game, "fixture.dem")
 	if _, err := os.Stat(target); err != nil {
 		t.Fatal("install missing")
 	}
@@ -199,23 +193,19 @@ func TestGuiInstallAndUninstallJob(t *testing.T) {
 	// An unmanaged game demo must not be exposed as a destructive operation.
 	untracked := filepath.Join(game, "unmanaged.dem")
 	_ = os.WriteFile(untracked, []byte("do-not-delete"), 0644)
-	unsafe := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "uninstall", Scope: "game", Path: untracked}, s.token, "")
-	if unsafe.Code != http.StatusAccepted {
-		t.Fatal("unexpected job validation failure")
-	}
-	unsafeJob := waitForJob(t, s, decodeResponse(t, unsafe)["id"].(string))
-	if unsafeJob.State != "error" {
-		t.Fatalf("unmanaged delete succeeded: %+v", unsafeJob)
+	unsafe := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "legacy-uninstall", Scope: "installed", Path: untracked}, s.token, "")
+	if unsafe.Code != http.StatusBadRequest {
+		t.Fatal("unmanaged uninstall should be rejected before running")
 	}
 	if _, err := os.Stat(untracked); err != nil {
 		t.Fatal("unmanaged file deleted")
 	}
 
-	uninstall := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "uninstall", Scope: "game", Path: target}, s.token, "")
+	uninstall := request(s, http.MethodPost, "/api/jobs", jobRequest{Operation: "legacy-uninstall", Scope: "installed", Path: target}, s.token, "")
 	if uninstall.Code != http.StatusAccepted {
 		t.Fatal(uninstall.Body.String())
 	}
-	job = waitForJob(t, s, decodeResponse(t, uninstall)["id"].(string))
+	job := waitForJob(t, s, decodeResponse(t, uninstall)["id"].(string))
 	if job.State != "done" {
 		t.Fatalf("uninstall error: %+v", job)
 	}

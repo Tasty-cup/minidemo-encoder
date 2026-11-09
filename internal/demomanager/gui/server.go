@@ -76,6 +76,7 @@ type jobRequest struct {
 	Operation string `json:"operation"`
 	Scope     string `json:"scope"`
 	Path      string `json:"path"`
+	Mode      string `json:"mode,omitempty"`
 }
 
 type settingsRequest struct {
@@ -127,6 +128,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("/api/state", s.api(s.state))
 	mux.HandleFunc("/api/demos", s.api(s.demos))
 	mux.HandleFunc("/api/exports", s.api(s.exports))
+	mux.HandleFunc("/api/installed", s.api(s.installed))
 	mux.HandleFunc("/api/settings", s.api(s.settings))
 	mux.HandleFunc("/api/pick-folder", s.api(s.pickFolder))
 	mux.HandleFunc("/api/jobs", s.api(s.jobs))
