@@ -474,7 +474,7 @@ func (c *Config) UninstallReplay(destination, configPath string) error {
 		return err
 	}
 	if err := os.Rename(rec.Destination, trash); err != nil {
-		return err
+		return fmt.Errorf("无法卸载回放：目录重命名失败，原回放保持不变：%w。请退出 CS:GO 和服务器，关闭占用 REC 的程序后重试；不会强制删除", err)
 	}
 	delete(c.ReplayInstalls, key)
 	if err := c.Save(configPath); err != nil {

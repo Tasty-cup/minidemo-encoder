@@ -406,12 +406,13 @@ function voiceDecodeControls(source, rows, surface = "library") {
   const attribute = surface === "voice" ? "data-voice-action" : "data-action";
   const reason = ready ? "已经有分人 WAV，可以直接安装语音" :
     !rows.some(row => row.output_ready) ? "需要先解析 full 或 pregame 的 REC/rounds.json" :
-    !source.decoder_ready ? "缺少 csgove.exe；请先点击“解码器设置”配置" :
+    !source.decoder_ready ? "缺少 csgove.exe；请点击上方解码器设置，配置可运行的 Windows 解码器后保存" :
     "将独立解码分人 WAV，不会重写已有 REC";
   return '<div class="voice-decode-step"><button type="button" class="btn btn-subtle btn-small" ' +
     attribute + '="voice-decode"' + (canDecode ? "" : ' disabled title="' + escapeHTML(reason) + '"') +
     '>1. ' + (ready ? "分人 WAV 已就绪" : "仅解码分人 WAV（不改 REC）") +
-    '</button><span>' + escapeHTML(reason) + '</span></div>';
+    '</button><span>' + escapeHTML(reason) + '</span>' +
+    (!source.decoder_ready ? '<button type="button" class="btn btn-subtle btn-small" ' + attribute + '="voice-settings">前往解码器设置</button>' : '') + '</div>';
 }
 function renderReplayPlan() {
   const host = el("replayPlan");
@@ -970,6 +971,10 @@ function events() {
   el("refreshBtn").addEventListener("click", () => loadDemos(true));
   el("refreshVoices").addEventListener("click", loadVoices);
   el("voiceManagerSettings").addEventListener("click", () => setView("settings"));
+  el("pickVoiceDecoder").addEventListener("click", async () => {
+    try { const chosen = await api("/api/pick-decoder", "POST", {}); if (chosen.path) el("voiceExtractor").value = chosen.path; }
+    catch (e) { toast("选择解码器失败：" + e.message, true); }
+  });
   el("voiceDemoSearch").addEventListener("input", renderVoiceDemoSelector);
   el("voiceDemoSelect").addEventListener("change", event => {
     if (event.target.value) chooseVoiceDemo(event.target.value);

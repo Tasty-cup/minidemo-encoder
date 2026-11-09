@@ -167,7 +167,7 @@
             <select class="full-select" id="voiceMode" name="voice_mode"><option value="index">index · 仅语音时间索引（不能游戏播放）</option><option value="off">off · 不提取语音</option><option value="split-full">split-full · 各玩家独立 WAV（需要 csgove）</option><option value="single-full">single-full · 全员混合 WAV（需要 csgove）</option></select>
             <p class="input-hint">这只控制 Demo 解析器的语音输出，不是 Bot Replay 的游戏语音安装选项。游戏语音还需要逐句音频和 voice_info.json。</p>
             <label class="form-label" for="voiceExtractor">WAV 解码器路径（可选）</label>
-            <input id="voiceExtractor" name="voice_extractor" placeholder="D:\工具\csgove.exe">
+            <div class="input-row"><input id="voiceExtractor" name="voice_extractor" placeholder="D:\工具\csgove.exe"><button type="button" class="btn btn-subtle" id="pickVoiceDecoder">选择 exe…</button></div>
             <p class="input-hint">只有生成 WAV 时才需要 csgove。留空则尝试从系统 PATH 查找。</p>
             <div class="settings-save"><button type="submit" class="btn btn-primary btn-large" id="saveSettings">保存设置</button><span id="saveHint">设置仅保存在本机。</span></div>
           </div>
