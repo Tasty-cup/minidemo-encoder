@@ -260,6 +260,17 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 		interpolated = append(interpolated, applyExactButtons(nextFrame))
 	}
 
+	// De-duplicate held GOTV positions and derive consistent horizontal
+	// movement commands AFTER tick-gap interpolation, not independently from
+	// the source's repeated networked snapshots. Never rewrite native-rate
+	// recordings that did not require an interpolation pass.
+	if needInterpolation {
+		adjustedPositions, adjustedInputs := stabilizeGOTVTrajectory(interpolated, tickrate)
+		if adjustedPositions > 0 {
+			ilog.InfoLogger.Printf("GOTV trajectory stabilized %s: positions=%d inputs=%d",
+				playerName, adjustedPositions, adjustedInputs)
+		}
+	}
 	encoder.PlayerFramesMap[playerName] = interpolated
 }
 
