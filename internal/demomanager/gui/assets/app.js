@@ -14,13 +14,15 @@ const app = {
   },
   voicesLoaded: false, installedLoaded: false,
   voicesRendered: false, installedRendered: false,
-  voiceSeq: 0, installedSeq: 0
+  voiceSeq: 0, installedSeq: 0,
+  voiceLibraryItems: [], voiceExports: [], voiceLibrarySelected: "",
+  voicePlan: null, voicePlanError: "", voicePlanSeq: 0
 };
 const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 const startup = { started: performance.now(), dismissed: false };
 const pageSize = 20;
 const titles = { library: "Demo 素材库", game: "游戏中的 Demo", installed: "已安装的 Bot Replay", voice: "语音与音轨", settings: "目录与设置" };
-const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "voice-decode": "仅解码语音 WAV", "entity-audit": "核验武器实体转移", "replay-install": "安装 Bot Replay 回放", "voice-install": "生成并安装游戏语音", "voice-uninstall": "卸载游戏语音", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
+const jobTitles = { scan: "检查语音", analyze: "解析 Demo", "voice-decode": "仅解码语音 WAV", "entity-audit": "核验武器实体转移", "replay-install": "安装 Bot Replay 回放", "voice-install": "生成并安装游戏语音", "voice-adopt": "纳入管理已有游戏语音", "voice-uninstall": "卸载游戏语音", "replay-adopt": "管理已有回放", "replay-uninstall": "卸载回放", "legacy-uninstall": "移除旧版 Demo", import: "保存到素材库", "batch-scan": "批量检查语音" };
 
 function escapeHTML(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -350,6 +352,67 @@ async function changeRecProtection(button) {
     if (button.isConnected && (req.scope === "all-parsed" || !completed)) button.disabled = false;
   }
 }
+// Keep the voice buttons visible even when this Demo has only an index.
+// Disabled buttons always explain the prerequisite instead of disappearing.
+function voiceModeControls(row, source, surface = "library") {
+  const mode = row.mode;
+  const game = row.voice || { status: "missing" };
+  const busy = app.job?.state === "running";
+  const attribute = surface === "voice" ? "data-voice-action" : "data-action";
+  const labels = {
+    missing: "未安装游戏语音", ready: "已找到可播放音频",
+    partial: "部分音频缺失", invalid: "游戏声音文件不完整"
+  };
+  let whyInstall = "";
+  if (game.status !== "missing") whyInstall = "游戏声音目录已存在；不能直接覆盖";
+  else if (source.status === "no-packets") whyInstall = "这份 Demo 没有录到语音包";
+  else if (source.status !== "wav-ready" || source.export_mode !== "split-full") whyInstall =
+    "需要先生成 split-full 分人 WAV；index 不包含可播放音频";
+  else if (!row.output_ready) whyInstall = "请先解析本模式的 REC 和 rounds.json";
+  const canInstall = !whyInstall && !busy;
+  const canUninstall = !!game.managed && !busy;
+  const uninstallReason = game.managed ?
+    "卸载前会核对原始文件哈希，修改过的内容不会删除" :
+    game.status === "missing" ? "尚未安装任何游戏语音" :
+    "这是以前手动安装或不完整的声音；需要先验证并纳入管理，才能安全卸载";
+  return '<div class="voice-mode-controls">' +
+    '<div class="voice-mode-heading"><strong>' + escapeHTML(mode) +
+    ' 游戏语音</strong><span class="badge ' + (game.status === "ready" ? "yes" : "warn") +
+    '">' + escapeHTML(labels[game.status] || "待检查") + '</span></div>' +
+    '<div class="voice-mode-detail">已找到 ' + Number(game.clips || 0) +
+    ' 个音频片段' + (game.missing ? '，缺少 ' + Number(game.missing) + ' 个' : '') +
+    ' · ' + (game.managed ? "受管理" : "未纳入管理") + '</div>' +
+    '<div class="voice-mode-buttons">' +
+    '<button type="button" class="btn btn-subtle btn-small" ' + attribute +
+    '="voice-install" data-mode="' + escapeHTML(mode) + '"' +
+    (canInstall ? "" : ' disabled title="' + escapeHTML(whyInstall || "有任务正在运行") + '"') +
+    '>安装 ' + escapeHTML(mode) + ' 语音</button>' +
+    '<button type="button" class="btn btn-subtle btn-small" ' + attribute +
+    '="voice-uninstall" data-mode="' + escapeHTML(mode) + '"' +
+    (canUninstall ? "" : ' disabled title="' + escapeHTML(uninstallReason) + '"') +
+    '>卸载 ' + escapeHTML(mode) + ' 语音</button>' +
+    (game.status === "ready" && !game.managed ?
+      '<button type="button" class="btn btn-subtle btn-small" ' + attribute +
+      '="voice-adopt" data-mode="' + escapeHTML(mode) + '"' +
+      (busy ? " disabled" : "") + '>验证旧语音并纳入管理</button>' : '') +
+    '</div><p class="voice-action-explanation">' +
+    escapeHTML(whyInstall || (canInstall ? "可从已解码 WAV 生成游戏逐句声音，安装后重新载图生效。" : "") ) +
+    (whyInstall ? "。 " : "") + escapeHTML(uninstallReason) + '</p></div>';
+}
+function voiceDecodeControls(source, rows, surface = "library") {
+  const ready = source.status === "wav-ready" && source.export_mode === "split-full";
+  const canDecode = !ready && !!source.decoder_ready && rows.some(row => row.output_ready) &&
+    app.job?.state !== "running";
+  const attribute = surface === "voice" ? "data-voice-action" : "data-action";
+  const reason = ready ? "已经有分人 WAV，可以直接安装语音" :
+    !rows.some(row => row.output_ready) ? "需要先解析 full 或 pregame 的 REC/rounds.json" :
+    !source.decoder_ready ? "缺少 csgove.exe；请先点击“解码器设置”配置" :
+    "将独立解码分人 WAV，不会重写已有 REC";
+  return '<div class="voice-decode-step"><button type="button" class="btn btn-subtle btn-small" ' +
+    attribute + '="voice-decode"' + (canDecode ? "" : ' disabled title="' + escapeHTML(reason) + '"') +
+    '>1. ' + (ready ? "分人 WAV 已就绪" : "仅解码分人 WAV（不改 REC）") +
+    '</button><span>' + escapeHTML(reason) + '</span></div>';
+}
 function renderReplayPlan() {
   const host = el("replayPlan");
   if (!host || app.view !== "library") return;
@@ -400,9 +463,7 @@ function renderReplayPlan() {
     (!voice.decoder_ready && voice.status === "index" ?
       '<p>当前未检测到 csgove.exe，无法从索引生成 WAV。请在设置中配置解码器，之后可直接点击“仅解码分人 WAV”。</p>' : '') +
     '<p><strong>重要：</strong>下方“安装到 Bot Replay”仅安装 REC 和游戏配套 JSON，不会安装 WAV、语音索引或游戏语音片段。</p></div>' +
-    (voice.decoder_ready && ["missing","index","invalid"].includes(voice.status) &&
-     rows.some(row => row.output_ready) ?
-      '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-decode">♫ 仅解码分人 WAV（不修改 REC）</button>' : '') +
+    voiceDecodeControls(voice, rows) +
     (rows.some(row => row.output_ready) ?
       '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="entity-audit">⌕ 核验武器实体转移（不修改 REC）</button>' : '') +
     rows.map(row =>
@@ -412,18 +473,7 @@ function renderReplayPlan() {
       '">' + labels[row.status] + '</span></div>' +
       '<div class="install-destination" title="' + escapeHTML(row.destination) + '">' +
       escapeHTML(row.destination) + '</div>' +
-      '<div class="install-voice-mode">语音：' +
-      escapeHTML(gameVoiceLabels[row.voice?.status] || "未检查") +
-      (row.voice?.clips ? ' · 已找到 ' + Number(row.voice.clips) + ' 个音频' : '') +
-      (row.voice?.missing ? ' · 缺失 ' + Number(row.voice.missing) + ' 个' : '') +
-      '</div>' +
-      (voice.status === "wav-ready" && voice.export_mode === "split-full" &&
-        row.voice?.status === "missing" ?
-        '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-install" data-mode="' +
-        escapeHTML(row.mode) + '">♫ 生成并安装 ' + escapeHTML(row.mode) + ' 游戏语音</button>' : '') +
-      (row.voice?.managed && row.voice?.status === "ready" ?
-        '<button type="button" class="btn btn-subtle btn-small folder-link" data-action="voice-uninstall" data-mode="' +
-        escapeHTML(row.mode) + '">卸载由 Demo Studio 安装的 ' + escapeHTML(row.mode) + ' 游戏语音</button>' : '') +
+      voiceModeControls(row, voice) +
       (row.output_ready ?
         '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="parsed" data-scope="library" data-path="' +
         escapeHTML(app.selected) + '" data-mode="' + escapeHTML(row.mode) + '">▤ 查看本地解析文件</button>' +
@@ -525,8 +575,11 @@ const confirmations = {
 async function doAction(operation, requestedMode = "") {
   if (operation === "copy") return copySelectedPath();
   if (operation === "replay-manage") { setView("installed"); return; }
+  if (operation === "voice-settings") { setView("settings"); return; }
   if (app.job?.state === "running") { toast("请先完成当前任务", true); return; }
-  const item = app.items.find(i => i.path === app.selected);
+  const item = app.view === "voice" ?
+    app.voiceLibraryItems.find(i => i.path === app.voiceLibrarySelected) :
+    app.items.find(i => i.path === app.selected);
   if (operation !== "batch-scan" && !item) return;
   try {
     if (operation === "replay-install") {
@@ -559,6 +612,10 @@ async function doAction(operation, requestedMode = "") {
       }
       if (!window.confirm("将从已经解码的分人 WAV 中提取逐句 MP3，并安装到游戏 sound/botrec/" +
         requestedMode + "/ 地图及预设目录。\n不覆盖已有语音；默认不强制其他玩家下载，因此他们没有相应音频文件时听不到。\n该任务可能生成数千段音频，确定继续？")) return;
+    } else if (operation === "voice-adopt") {
+      if (!["full", "pregame"].includes(requestedMode)) return;
+      if (!window.confirm("将当前游戏里手动安装的 " + requestedMode +
+        " 游戏语音验证后纳入 Demo Studio 管理。\n只增加一个哈希清单，不改动现有 MP3/WAV；以后可从这里安全卸载。确定继续？")) return;
     } else if (operation === "voice-uninstall") {
       if (!["full", "pregame"].includes(requestedMode)) return;
       if (!window.confirm("只会卸载由 Demo Studio 生成、哈希仍匹配的 " + requestedMode +
@@ -567,12 +624,13 @@ async function doAction(operation, requestedMode = "") {
       return;
     }
     const mode = operation === "replay-install" ? app.installMode :
-      operation === "voice-install" || operation === "voice-uninstall" ? requestedMode : "";
-    const started = await api("/api/jobs", "POST", { operation, scope: app.view, path: item?.path || "", mode });
+      operation === "voice-install" || operation === "voice-adopt" || operation === "voice-uninstall" ? requestedMode : "";
+    const started = await api("/api/jobs", "POST", { operation, scope: app.view === "voice" ? "library" : app.view, path: item?.path || "", mode });
     app.job = started;
     app.notifiedJob = "";
     renderTask();
-    renderDetails();
+    if (app.view === "voice") renderVoiceManager();
+    else renderDetails();
     startPolling();
   } catch (e) {
     toast("操作无法开始：" + e.message, true);
@@ -634,6 +692,78 @@ async function pollJob() {
     toast("获取任务状态失败：" + e.message, true);
   }
 }
+function renderVoiceDemoSelector() {
+  const picker = el("voiceDemoSelect");
+  const term = el("voiceDemoSearch").value.trim().toLowerCase();
+  const candidates = app.voiceLibraryItems.filter(item =>
+    !term || (item.relative + " " + item.name).toLowerCase().includes(term));
+  const selected = app.voiceLibraryItems.find(item => item.path === app.voiceLibrarySelected);
+  const visible = candidates.slice(0, 300);
+  if (selected && !visible.some(item => item.path === selected.path)) visible.unshift(selected);
+  picker.innerHTML = '<option value="">请选择 Demo</option>' +
+    visible.map(item =>
+      '<option value="' + escapeHTML(item.path) + '">' + escapeHTML(item.relative || item.name) +
+      '</option>').join("");
+  picker.value = app.voiceLibrarySelected;
+  picker.disabled = app.voiceLibraryItems.length === 0;
+}
+function renderVoiceManager() {
+  const host = el("voiceManagePlan");
+  if (!app.voiceLibrarySelected) {
+    host.innerHTML = '<p class="input-hint">素材库还没有可供管理的 Demo，请先配置素材库目录并导入录像。</p>';
+    return;
+  }
+  if (app.voicePlanError) {
+    host.innerHTML = '<p class="install-alert">语音安装状态检查失败：' +
+      escapeHTML(app.voicePlanError) + '</p>';
+    return;
+  }
+  if (!app.voicePlan) {
+    host.innerHTML = '<div class="install-loading"><span class="install-spinner" aria-hidden="true"></span>正在检查语音索引、分人 WAV 和游戏语音…</div>';
+    return;
+  }
+  const plan = app.voicePlan;
+  const voice = plan.voice || {};
+  const labels = {
+    missing: "没有语音解析结果", index: "仅索引（不能游戏播放）",
+    "no-packets": "这份 Demo 未录到语音包", "wav-ready": "已经解码 WAV",
+    invalid: "语音文件无效或不完整"
+  };
+  host.innerHTML =
+    '<div class="voice-manager-summary"><strong>地图：' + escapeHTML(plan.map) +
+    ' · ' + escapeHTML(plan.demo) + '</strong><span class="badge ' +
+    (voice.status === "wav-ready" ? "yes" : "warn") + '">' +
+    escapeHTML(labels[voice.status] || "未确认") + '</span></div>' +
+    '<p class="voice-manager-context">语音包 ' + Number(voice.packets || 0) +
+    ' · 分人 WAV ' + Number(voice.wav_files || 0) +
+    ' · 解码器 ' + (voice.decoder_ready ? "已配置" : "未配置") + '</p>' +
+    voiceDecodeControls(voice, plan.modes || [], "voice") +
+    (plan.modes || []).map(row => voiceModeControls(row, voice, "voice")).join("") +
+    '<p class="input-hint">游戏语音与 REC 分开安装。已存在的声音不覆盖；卸载需要通过文件哈希校验。' +
+    '只有索引时仍会显示安装/卸载选项，但安装前需要先解码音频。</p>';
+}
+async function loadVoiceManagerPlan(path) {
+  const seq = ++app.voicePlanSeq;
+  app.voicePlan = null;
+  app.voicePlanError = "";
+  renderVoiceManager();
+  if (!path) return;
+  try {
+    const plan = await api("/api/replay-plan?mode=all&path=" + encodeURIComponent(path));
+    if (seq !== app.voicePlanSeq || app.voiceLibrarySelected !== path || app.view !== "voice") return;
+    app.voicePlan = plan;
+  } catch (e) {
+    if (seq !== app.voicePlanSeq || app.voiceLibrarySelected !== path || app.view !== "voice") return;
+    app.voicePlanError = e.message;
+  }
+  renderVoiceManager();
+}
+function chooseVoiceDemo(path) {
+  if (!app.voiceLibraryItems.some(item => item.path === path)) return;
+  app.voiceLibrarySelected = path;
+  renderVoiceDemoSelector();
+  loadVoiceManagerPlan(path);
+}
 async function loadVoices() {
   const list = el("voiceList");
   const seq = ++app.voiceSeq;
@@ -641,16 +771,31 @@ async function loadVoices() {
     list.innerHTML = '<div class="loading-cell is-loading">正在读取语音索引…</div>';
   }
   try {
-    const result = await api("/api/exports");
+    const [result, library] = await Promise.all([
+      api("/api/exports"),
+      api("/api/demos?scope=library").catch(error => ({ items: [], error: error.message }))
+    ]);
     if (seq !== app.voiceSeq) return;
     const items = result.items || [];
-    if (!items.length) {
-      list.innerHTML = '<div class="voice-card"><h3>暂无语音导出</h3><p class="input-hint">可以先在素材库选择一份 Demo，点击“一键解析 Demo”并将语音模式设为 index。</p></div>';
-      app.voicesLoaded = true;
-      app.voicesRendered = true;
-      return;
+    app.voiceExports = items;
+    app.voiceLibraryItems = library.items || [];
+    const current = app.voiceLibrarySelected;
+    if (!app.voiceLibraryItems.some(item => item.path === current)) {
+      const lastSelected = app.demoViews.library.selected;
+      const matchingExport = app.voiceLibraryItems.find(item =>
+        items.some(v => (item.name || "").toLowerCase() ===
+          (v.Demo || "").toLowerCase() + ".dem" &&
+          (!item.scanned_map || item.scanned_map === v.Map)));
+      app.voiceLibrarySelected = app.voiceLibraryItems.some(item => item.path === lastSelected) ?
+        lastSelected : matchingExport?.path || app.voiceLibraryItems[0]?.path || "";
     }
-    list.innerHTML = items.map(v => {
+    renderVoiceDemoSelector();
+    if (library.error) {
+      el("voiceManagePlan").textContent = "读取 Demo 素材库失败：" + library.error;
+    } else {
+      loadVoiceManagerPlan(app.voiceLibrarySelected);
+    }
+    list.innerHTML = items.length ? items.map((v, index) => {
       const files = v.Files || [];
       return '<div class="voice-card"><div class="voice-card-top"><div><h3>' + escapeHTML(v.Demo || "") + '</h3><small>地图：' + escapeHTML(v.Map || "未知") + '</small></div>' +
         '<span class="badge ' + (v.Packets > 0 ? "yes" : "no") + '">' + (v.Packets > 0 ? "已记录语音包" : "无语音包") + '</span></div>' +
@@ -658,9 +803,11 @@ async function loadVoices() {
         '</strong></span><span>WAV 文件 <strong>' + files.length + '</strong></span></div>' +
         '<div class="file-pills">' + (files.length ? files.map(file => '<span class="file-pill">' + escapeHTML(file) + '</span>').join("") : '<span class="input-hint">尚未导出 WAV；语音索引保存在 voice.json</span>') + '</div>' +
         '<div class="input-hint wordwrap">' + escapeHTML(v.Dir || "") + '</div>' +
+        '<button type="button" class="btn btn-subtle btn-small folder-link" data-voice-export="' +
+        index + '">管理此 Demo 的游戏语音</button> ' +
         '<button type="button" class="btn btn-subtle btn-small folder-link" data-explorer-kind="voice" data-path="' +
         escapeHTML(v.Dir || "") + '">▤ 打开语音导出目录</button></div>';
-    }).join("");
+    }).join("") : '<div class="voice-card"><h3>暂无语音导出</h3><p class="input-hint">可以先选择上方 Demo，查看安装/卸载状态，再进行语音解码。</p></div>';
     app.voicesLoaded = true;
     app.voicesRendered = true;
   } catch (e) {
@@ -822,6 +969,26 @@ function events() {
   el("quickSettingsBtn").addEventListener("click", () => { const from = app.view; setView("settings"); el(from === "game" ? "gameDir" : "libraryDir").focus(); });
   el("refreshBtn").addEventListener("click", () => loadDemos(true));
   el("refreshVoices").addEventListener("click", loadVoices);
+  el("voiceManagerSettings").addEventListener("click", () => setView("settings"));
+  el("voiceDemoSearch").addEventListener("input", renderVoiceDemoSelector);
+  el("voiceDemoSelect").addEventListener("change", event => {
+    if (event.target.value) chooseVoiceDemo(event.target.value);
+  });
+  el("voiceManagePlan").addEventListener("click", event => {
+    const action = event.target.closest("button[data-voice-action]");
+    if (action && !action.disabled) doAction(action.dataset.voiceAction, action.dataset.mode || "");
+  });
+  el("voiceList").addEventListener("click", event => {
+    const button = event.target.closest("button[data-voice-export]");
+    if (!button || !app.voiceLibraryItems.length) return;
+    const source = app.voiceExports[Number(button.dataset.voiceExport)];
+    const match = app.voiceLibraryItems.find(item =>
+      (item.name || "").toLowerCase() === (source?.Demo || "").toLowerCase() + ".dem" &&
+      (!item.scanned_map || item.scanned_map === source.Map));
+    if (!match) { toast("没有找到同名素材库 Demo；可以用上方搜索框手动选择", true); return; }
+    chooseVoiceDemo(match.path);
+    el("voiceDemoSelect").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
   el("refreshInstalled").addEventListener("click", loadInstalled);
   el("installedList").addEventListener("click", uninstallManaged);
   el("unmanagedList").addEventListener("click", uninstallManaged);

@@ -129,8 +129,19 @@
       </section>
 
       <section id="voiceView" class="screen hidden">
-        <div class="page-heading"><div><div class="eyebrow">VOICE · AUDIO EXPORTS</div><h1>语音与音轨</h1><p>集中查看已经提取的语音索引和 WAV 文件。</p></div><button type="button" class="btn btn-subtle" id="refreshVoices">↻ 刷新</button></div>
-        <div class="feature-note"><span class="feature-icon">♫</span><div><strong>语音包检测 ≠ 语音转文字</strong><p>“index” 模式只保存说话者和时间戳。要导出 WAV，请在设置中选择 split-full 或 single-full，并配置 csgove.exe 解码器。</p></div></div>
+        <div class="page-heading"><div><div class="eyebrow">VOICE · REPLAY AUDIO</div><h1>语音与音轨</h1><p>独立管理语音解码、full / pregame 游戏安装与安全卸载。</p></div><button type="button" class="btn btn-subtle" id="refreshVoices">↻ 刷新</button></div>
+        <div class="feature-note"><span class="feature-icon">♫</span><div><strong>语音包索引、WAV 和游戏播放是三个独立状态</strong><p>“index” 只记录说话者和时间；游戏播放需要分人 WAV 解码后生成逐句音频。这里会始终显示安装与卸载按钮，并说明不能操作的原因。不会擅自修改 REC。</p></div></div>
+        <section class="voice-manager voice-card" aria-label="游戏语音安装管理">
+          <div class="voice-card-top"><div><h2>游戏语音安装管理</h2><p class="input-hint">先选 Demo，再分别管理 full 与 pregame 的游戏声音。</p></div><button type="button" class="btn btn-subtle btn-small" id="voiceManagerSettings">⚙ 解码器设置</button></div>
+          <div class="voice-library-picker">
+            <label for="voiceDemoSearch" class="form-label">搜索 Demo</label>
+            <input type="search" id="voiceDemoSearch" placeholder="输入录像名称、地图或所在目录" autocomplete="off">
+            <label for="voiceDemoSelect" class="form-label">选择要管理的 Demo</label>
+            <select id="voiceDemoSelect" class="full-select"><option value="">正在读取素材库…</option></select>
+          </div>
+          <div id="voiceManagePlan" class="voice-manage-plan" aria-live="polite"><p class="input-hint">选择 Demo 后查看语音安装状态。</p></div>
+        </section>
+        <h2 class="installed-subhead">已有语音索引和 WAV</h2>
         <div class="voice-list" id="voiceList"><div class="loading-cell is-loading">正在读取语音记录…</div></div>
       </section>
 

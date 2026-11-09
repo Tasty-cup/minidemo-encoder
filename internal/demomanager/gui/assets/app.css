@@ -385,6 +385,30 @@ input:focus, select:focus { border-color: #c8c8c8 !important; box-shadow: 0 0 0 
 .install-voice-summary strong { color: #f1f1f1; font-size: 13px; }
 .install-voice-summary p { color: #bcbcbc; font-size: 12px; line-height: 1.7; margin: 6px 0; }
 .install-voice-mode { color: #c6c6c6; font-size: 12px; line-height: 1.5; margin: 5px 0 9px; }
+.voice-manager { margin-bottom: 22px; }
+.voice-manager h2 { font-size: 16px; color: #f0f0f0; }
+.voice-manager .voice-card-top { align-items: flex-start; }
+.voice-library-picker { margin-top: 17px; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.4fr); column-gap: 12px; align-items: end; }
+.voice-library-picker .form-label { margin: 0 0 8px; }
+.voice-library-picker input, .voice-library-picker select {
+  width: 100%; min-width: 0; padding: 12px; background: #111; color: #ebebeb;
+  border: 1px solid #494949; border-radius: 9px; font-size: 13px;
+}
+.voice-manage-plan { padding-top: 17px; }
+.voice-manager-summary { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; border-top: 1px solid #393939; padding-top: 17px; }
+.voice-manager-summary strong { overflow-wrap: anywhere; min-width: 0; color: #e7e7e7; font-size: 13px; }
+.voice-manager-context { color: #bcbcbc; font-size: 12px; line-height: 1.8; padding: 9px 0 4px; }
+.voice-decode-step { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 0; }
+.voice-decode-step > span { font-size: 12px; color: #aaa; line-height: 1.6; flex: 1 1 200px; }
+.voice-mode-controls { padding: 14px 0; border-top: 1px solid #383838; }
+.voice-mode-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.voice-mode-heading strong { font-size: 13px; color: #ededed; }
+.voice-mode-detail { padding: 7px 0 2px; font-size: 12px; color: #a9a9a9; line-height: 1.6; }
+.voice-mode-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.voice-mode-buttons .btn { flex: 1 1 110px; white-space: normal; }
+.voice-action-explanation { margin-top: 7px; font-size: 12px; color: #929292; line-height: 1.65; }
+.voice-mode-buttons .btn:disabled, .voice-decode-step .btn:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 700px) { .voice-library-picker { grid-template-columns: 1fr; gap: 10px; } }
 .install-manage { margin-top: 11px; width: 100%; }
 .rec-file-status { margin: 12px 0 8px; color: #c6c6c6; font-size: 12px; }
 .rec-protection-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }

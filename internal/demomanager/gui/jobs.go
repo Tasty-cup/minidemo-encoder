@@ -24,7 +24,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Operation {
-	case "scan", "analyze", "voice-decode", "entity-audit", "replay-install", "voice-install", "voice-uninstall", "replay-adopt", "replay-uninstall", "legacy-uninstall", "import", "batch-scan":
+	case "scan", "analyze", "voice-decode", "entity-audit", "replay-install", "voice-install", "voice-adopt", "voice-uninstall", "replay-adopt", "replay-uninstall", "legacy-uninstall", "import", "batch-scan":
 	default:
 		writeError(w, http.StatusBadRequest, "未知操作")
 		return
@@ -33,7 +33,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请选择素材库或游戏 Demo")
 		return
 	}
-	if (req.Operation == "replay-install" || req.Operation == "voice-install" || req.Operation == "voice-uninstall") && req.Scope != "library" ||
+	if (req.Operation == "replay-install" || req.Operation == "voice-install" || req.Operation == "voice-adopt" || req.Operation == "voice-uninstall") && req.Scope != "library" ||
 		(req.Operation == "replay-adopt" || req.Operation == "replay-uninstall" || req.Operation == "legacy-uninstall") && req.Scope != "installed" ||
 		req.Operation == "import" && req.Scope != "game" ||
 		(req.Operation == "analyze" || req.Operation == "voice-decode" || req.Operation == "entity-audit" || req.Operation == "scan" || req.Operation == "batch-scan") && req.Scope == "installed" ||
@@ -96,7 +96,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请选择 full、pregame 或全部")
 		return
 	}
-	if (req.Operation == "voice-install" || req.Operation == "voice-uninstall") && req.Mode != "full" && req.Mode != "pregame" {
+	if (req.Operation == "voice-install" || req.Operation == "voice-adopt" || req.Operation == "voice-uninstall") && req.Mode != "full" && req.Mode != "pregame" {
 		writeError(w, http.StatusBadRequest, "游戏语音请单独选择 full 或 pregame")
 		return
 	}
@@ -271,6 +271,16 @@ func (s *Service) execute(req jobRequest, id string) {
 			s.updateJob(id, fmt.Sprintf("已安装 %d 段 %s 游戏语音；跳过 %d 段未匹配语音；重新载图后生效",
 				result.Clips, result.Mode, result.Skipped), result.Clips, result.Clips)
 		}
+	case "voice-adopt":
+		s.updateJob(id, "正在验证旧版/手工安装的游戏语音并登记文件哈希…", 0, 1)
+		s.mu.Lock()
+		config := *s.config
+		s.mu.Unlock()
+		var clips int
+		clips, err = config.AdoptVoicePack(req.Path, parser.PlaybackMode(req.Mode))
+		if err == nil {
+			s.updateJob(id, fmt.Sprintf("已纳入管理 %d 段游戏语音；现在可安全卸载此模式", clips), 1, 1)
+		}
 	case "voice-uninstall":
 		s.updateJob(id, "正在核验游戏语音文件和安装清单…", 0, 1)
 		s.mu.Lock()
@@ -387,6 +397,8 @@ func operationLabel(op string) string {
 		return "核验 Demo 武器实体转移"
 	case "voice-install":
 		return "安装游戏语音"
+	case "voice-adopt":
+		return "纳入管理已有游戏语音"
 	case "voice-uninstall":
 		return "卸载游戏语音"
 	case "replay-install":
