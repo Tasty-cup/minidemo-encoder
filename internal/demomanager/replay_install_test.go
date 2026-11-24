@@ -41,6 +41,9 @@ func makeHeaderDemo(t *testing.T, path, mapName string) {
 func replayFixture(t *testing.T) (*Config, string, string, string) {
 	t.Helper()
 	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	game := filepath.Join(root, "CSGO", "csgo")
 	lib := filepath.Join(root, "library")
 	for _, path := range []string{game, lib, filepath.Join(game, "addons", "sourcemod", "data", "botmimic"), filepath.Join(game, "addons", "sourcemod", "plugins")} {

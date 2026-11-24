@@ -17,6 +17,9 @@ import (
 func guiFixture(t *testing.T) (*Service, string, string, string) {
 	t.Helper()
 	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	game := filepath.Join(root, "Counter-Strike Global Offensive", "csgo")
 	library := filepath.Join(root, "library")
 	if err := os.MkdirAll(game, 0755); err != nil {

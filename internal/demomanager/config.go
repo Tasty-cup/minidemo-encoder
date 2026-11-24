@@ -54,6 +54,9 @@ func DefaultConfigPath() (string, error) {
 }
 
 func DefaultConfig(projectDir string) *Config {
+	if resolved, err := resolveCanonicalPath(projectDir); err == nil {
+		projectDir = resolved
+	}
 	return &Config{
 		OutputDir:      filepath.Join(projectDir, "output"),
 		ReplayMode:     parser.ModeAll,
@@ -142,20 +145,56 @@ func canonical(path string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-func pathKey(path string) string {
-	path = filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		path = strings.ToLower(path)
+func resolveCanonicalPath(path string) (string, error) {
+	abs, err := canonical(path)
+	if err != nil {
+		return "", err
 	}
-	return path
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real), nil
+	}
+	cur := abs
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			if real, err := filepath.EvalSymlinks(cur); err == nil {
+				parts := append([]string{real}, tail...)
+				return filepath.Clean(filepath.Join(parts...)), nil
+			}
+			return abs, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+	}
+}
+
+// PathKey returns a canonical normalized map/comparison key across OS case and
+// Windows 8.3 short-path aliases.
+func PathKey(path string) string {
+	cleaned, err := resolveCanonicalPath(path)
+	if err != nil {
+		cleaned = filepath.Clean(path)
+	}
+	if runtime.GOOS == "windows" {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func pathKey(path string) string {
+	return PathKey(path)
 }
 
 func isInside(root, child string) bool {
-	base, err := canonical(root)
+	base, err := resolveCanonicalPath(root)
 	if err != nil {
 		return false
 	}
-	target, err := canonical(child)
+	target, err := resolveCanonicalPath(child)
 	if err != nil {
 		return false
 	}

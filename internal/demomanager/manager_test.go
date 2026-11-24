@@ -11,7 +11,11 @@ import (
 
 func makeManagerDirs(t *testing.T) (*Config, string, string, string) {
 	t.Helper()
-	root := t.TempDir()
+	rawRoot := t.TempDir()
+	root := rawRoot
+	if real, err := filepath.EvalSymlinks(rawRoot); err == nil {
+		root = real
+	}
 	gameParent := filepath.Join(root, "Counter-Strike Global Offensive")
 	game := filepath.Join(gameParent, "csgo")
 	library := filepath.Join(root, "Demo 素材")
@@ -258,5 +262,24 @@ func TestScanCacheFormatsVoicePresence(t *testing.T) {
 	c.VoiceScans[pathKey(demo)] = VoiceScan{Size: info.Size(), ModifiedNS: info.ModTime().UnixNano()}
 	if got := c.ScanStatus(demo, info); got != "无语音包" {
 		t.Fatalf("no voice status wrong: %s", got)
+	}
+}
+
+func TestPathKeyAndIsInsideResolveAliases(t *testing.T) {
+	rawRoot := t.TempDir()
+	realRoot, err := filepath.EvalSymlinks(rawRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawChild := filepath.Join(rawRoot, "sub", "missing.dem")
+	realChild := filepath.Join(realRoot, "sub", "missing.dem")
+	if err := os.MkdirAll(filepath.Dir(realChild), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if PathKey(rawChild) != PathKey(realChild) {
+		t.Fatalf("alias key mismatch: %q vs %q", PathKey(rawChild), PathKey(realChild))
+	}
+	if !isInside(realRoot, rawChild) || !isInside(rawRoot, realChild) {
+		t.Fatalf("containment failed across path aliases: root=%q child=%q", realRoot, rawChild)
 	}
 }

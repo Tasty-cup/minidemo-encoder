@@ -141,7 +141,7 @@ func (s *Service) recProtectionTargets(req recProtectionRequest) ([]recProtectio
 			return nil, err
 		}
 		for _, item := range existing {
-			if managerPathKey(item.Destination) != managerPathKey(req.Path) {
+			if demomanager.PathKey(item.Destination) != demomanager.PathKey(req.Path) {
 				continue
 			}
 			exists, err := verifiedRecTarget(root, item.Destination)

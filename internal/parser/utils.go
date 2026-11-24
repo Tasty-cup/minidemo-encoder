@@ -10,10 +10,16 @@ import (
 )
 
 const Pi = 3.14159265358979323846
-const MaxMoveSpeed = 450.0
+const (
+	MaxMoveSpeed        = 450.0
+	duckSpeedModifier   = 0.34
+	csFlagDucking       = 1 << 1
+	csMoveTypeLadder    = 9
+	movementButtonMask  = IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT
+	moveButtonThreshold = 1.0
+)
 
 var bufWeaponMap map[string]int32 = make(map[string]int32)
-var playerLastZ map[string]float32 = make(map[string]float32)
 
 type PlayerLastFrame struct {
 	Position  [3]float32
@@ -30,6 +36,34 @@ func checkError(err error) {
 		ilog.ErrorLogger.Println(err.Error())
 		panic(err)
 	}
+}
+
+func normalizeSignedAngle(degree float32) float32 {
+	if math.IsNaN(float64(degree)) || math.IsInf(float64(degree), 0) {
+		return 0
+	}
+	v := math.Mod(float64(degree), 360.0)
+	if v >= 180.0 {
+		v -= 360.0
+	} else if v < -180.0 {
+		v += 360.0
+	}
+	return float32(v)
+}
+
+func normalizePitch(degree float32) float32 {
+	v := normalizeSignedAngle(degree)
+	if v > 89.0 {
+		return 89.0
+	}
+	if v < -89.0 {
+		return -89.0
+	}
+	return v
+}
+
+func normalizeYaw(degree float32) float32 {
+	return normalizeSignedAngle(degree)
 }
 
 func parsePlayerInitFrame(player *common.Player, currentTick int) (parseErr error) {
@@ -53,21 +87,21 @@ func parsePlayerInitFrame(player *common.Player, currentTick int) (parseErr erro
 	iFrameInit.Position[1] = float32(pos.Y)
 	iFrameInit.Position[2] = float32(pos.Z)
 
-	iFrameInit.Angles[0] = float32(player.ViewDirectionY())
-	iFrameInit.Angles[1] = float32(player.ViewDirectionX())
+	initPitch := normalizePitch(player.ViewDirectionY())
+	initYaw := normalizeYaw(player.ViewDirectionX())
+	iFrameInit.Angles[0] = initPitch
+	iFrameInit.Angles[1] = initYaw
 
 	encoder.InitPlayer(iFrameInit)
 	delete(bufWeaponMap, player.Name)
 	delete(encoder.PlayerFramesMap, player.Name)
 	delete(playerLastKeyframeTick, player.Name)
 
-	playerLastZ[player.Name] = float32(pos.Z)
-
 	vel := player.Velocity()
 	playerLastFrame[player.Name] = &PlayerLastFrame{
 		Position:  [3]float32{float32(pos.X), float32(pos.Y), float32(pos.Z)},
 		Velocity:  [3]float32{float32(vel.X), float32(vel.Y), float32(vel.Z)},
-		ViewAngle: float64(player.ViewDirectionY()),
+		ViewAngle: float64(initYaw),
 		Tick:      currentTick,
 	}
 
@@ -94,45 +128,109 @@ func radian2degree(radian float64) float64 {
 	return normalizeDegree(radian * 180 / Pi)
 }
 
-func worldVelocityToMoveInput(worldVelX, worldVelY, viewYawDegrees float64, persistentButtons int32) (moveForward, moveRight float32) {
-	velMag := math.Sqrt(worldVelX*worldVelX + worldVelY*worldVelY)
+// readPlayerMovementState extracts CS:GO movement flags/crop multiplier without
+// guessing beyond what HandleDuckingSpeedCrop and entity movetype expose.
+func readPlayerMovementState(player *common.Player) (moveCropScale float32, isAirborne, onLadder bool) {
+	if player == nil {
+		return 1.0, false, false
+	}
+	isAirborne = player.IsAirborne()
+	if player.Entity == nil {
+		if player.Flags().DuckingKeyPressed() || player.Flags().Ducking() {
+			return duckSpeedModifier, isAirborne, false
+		}
+		return 1.0, isAirborne, false
+	}
+	if mt, ok := player.Entity.PropertyValue("movetype"); ok && mt.Int() == csMoveTypeLadder {
+		onLadder = true
+	}
+	bDucking := false
+	if bd, ok := player.Entity.PropertyValue("localdata.m_Local.m_bDucking"); ok {
+		bDucking = bd.Int() != 0 || bd.BoolVal()
+	}
+	cropActive := player.Flags().DuckingKeyPressed() || bDucking || player.Flags().Ducking() || player.Flags().Get(csFlagDucking)
+	if !cropActive {
+		return 1.0, isAirborne, onLadder
+	}
+	pv, ok := player.Entity.PropertyValue("m_flDuckAmount")
+	if !ok {
+		return duckSpeedModifier, isAirborne, onLadder
+	}
+	da := float64(pv.Float())
+	if da < 0 {
+		da = 0
+	} else if da > 1 {
+		da = 1
+	}
+	return float32(1.0 - da*(1.0-duckSpeedModifier)), isAirborne, onLadder
+}
 
-	if velMag < 1.0 {
+func effectiveMoveCrop(persistentButtons int32, moveCropScale float32) float64 {
+	if moveCropScale > 0 {
+		crop := float64(moveCropScale)
+		if crop < duckSpeedModifier {
+			return duckSpeedModifier
+		}
+		if crop > 1.0 {
+			return 1.0
+		}
+		return crop
+	}
+	if persistentButtons&IN_DUCK != 0 {
+		return duckSpeedModifier
+	}
+	return 1.0
+}
+
+func worldVecToLocalMove(worldX, worldY, viewYawDegrees, inputSpeed float64) (moveForward, moveRight float32) {
+	dirMag := math.Hypot(worldX, worldY)
+	if dirMag < 1e-6 || inputSpeed <= 0 {
 		return 0, 0
 	}
-
+	if inputSpeed > MaxMoveSpeed {
+		inputSpeed = MaxMoveSpeed
+	}
 	angleRad := viewYawDegrees * Pi / 180.0
 	sinAngle := math.Sin(angleRad)
 	cosAngle := math.Cos(angleRad)
 
-	relForward := worldVelX*cosAngle + worldVelY*sinAngle
-	relRight := -worldVelX*sinAngle + worldVelY*cosAngle
+	relForward := (worldX*cosAngle + worldY*sinAngle) / dirMag
+	relRight := (worldX*sinAngle - worldY*cosAngle) / dirMag
 
-	// The observed world velocity is already reduced by CS:GO walk/crouch
-	// movement caps. Dividing it by the 250 u/s running reference once more
-	// underdrives the replay usercmd, causing periodic hard position rewinds.
-	// Keep the ordinary-movement calibration unchanged to limit regressions.
-	const runningReference = 250.0
-	const walkingReference = 115.0
-	const crouchingReference = 85.0
-	referenceSpeed := runningReference
-	if persistentButtons&IN_DUCK != 0 {
-		referenceSpeed = crouchingReference
-	} else if persistentButtons&IN_SPEED != 0 {
-		referenceSpeed = walkingReference
+	return float32(relForward * inputSpeed), float32(relRight * inputSpeed)
+}
+
+func applyMovementButtons(buttons int32, moveForward, moveRight float32) int32 {
+	buttons &^= movementButtonMask
+	if moveForward > moveButtonThreshold {
+		buttons |= IN_FORWARD
+	} else if moveForward < -moveButtonThreshold {
+		buttons |= IN_BACK
 	}
-	inputMagnitude := math.Min(velMag/referenceSpeed, 1.0) * MaxMoveSpeed
-
-	dirMag := math.Sqrt(relForward*relForward + relRight*relRight)
-	if dirMag > 0.01 {
-		relForward /= dirMag
-		relRight /= dirMag
+	if moveRight > moveButtonThreshold {
+		buttons |= IN_MOVERIGHT
+	} else if moveRight < -moveButtonThreshold {
+		buttons |= IN_MOVELEFT
 	}
+	return buttons
+}
 
-	moveForward = float32(relForward * inputMagnitude)
-	moveRight = float32(-relRight * inputMagnitude)
+// worldVelocityToMoveInput converts a target horizontal velocity (in Source u/s)
+// into local CUserCmd forwardmove/sidemove. CS:GO CheckParameters clamps inputs
+// downward to m_flMaxSpeed (0.52*weapon for IN_SPEED) rather than scaling up,
+// while HandleDuckingSpeedCrop multiplies forwardmove/sidemove by 0.34 when ducked.
+func worldVelocityToMoveInputWithCrop(worldVelX, worldVelY, viewYawDegrees float64, persistentButtons int32, moveCropScale float32) (moveForward, moveRight float32) {
+	velMag := math.Hypot(worldVelX, worldVelY)
+	if velMag < 1.0 {
+		return 0, 0
+	}
+	crop := effectiveMoveCrop(persistentButtons, moveCropScale)
+	inputSpeed := math.Min(velMag/crop, MaxMoveSpeed)
+	return worldVecToLocalMove(worldVelX, worldVelY, viewYawDegrees, inputSpeed)
+}
 
-	return moveForward, moveRight
+func worldVelocityToMoveInput(worldVelX, worldVelY, viewYawDegrees float64, persistentButtons int32) (moveForward, moveRight float32) {
+	return worldVelocityToMoveInputWithCrop(worldVelX, worldVelY, viewYawDegrees, persistentButtons, 0)
 }
 
 func shouldSetKeyframe(playerName string, currentTick, lastTick int, tickrate float64, fullsnap bool,
@@ -195,8 +293,8 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 
 	vel := player.Velocity()
 	pos := player.Position()
-	viewAngleY := player.ViewDirectionY() // Pitch: ViewDirectionY in demoinfocs
-	viewAngleX := player.ViewDirectionX() // Yaw: ViewDirectionX in demoinfocs
+	viewAngleY := normalizePitch(player.ViewDirectionY()) // Pitch: ViewDirectionY in demoinfocs, normalized [-89, 89]
+	viewAngleX := normalizeYaw(player.ViewDirectionX())   // Yaw: ViewDirectionX in demoinfocs, normalized [-180, 180)
 	if !encoder.HasPlayerHeader(playerName) {
 		// Late joins and recovery from missing RoundStart must still produce
 		// a complete REC header before any frame is serialized.
@@ -213,25 +311,22 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 
 	iFrameInfo.ActualVelocity[0] = float32(vel.X)
 	iFrameInfo.ActualVelocity[1] = float32(vel.Y)
-	lastZ, hasLastZ := playerLastZ[playerName]
-	if hasLastZ && hasLastFrame && currentTick > lastFrame.Tick && tickrate > 0 {
-		deltaZ := float32(pos.Z) - lastZ
-		iFrameInfo.ActualVelocity[2] = deltaZ * float32(tickrate) / float32(currentTick-lastFrame.Tick)
-	} else {
-		iFrameInfo.ActualVelocity[2] = float32(vel.Z)
-	}
-	playerLastZ[playerName] = float32(pos.Z)
-	currentVel[2] = iFrameInfo.ActualVelocity[2]
+	iFrameInfo.ActualVelocity[2] = float32(vel.Z)
 
 	// Preserve the actual player input mode when converting measured world
 	// velocity back into a Source usercmd movement axis.
 	iFrameInfo.PersistentButtons = PersistentButtonConvert(player)
+	moveCropScale, isAirborne, onLadder := readPlayerMovementState(player)
+	iFrameInfo.MoveCropScale = moveCropScale
+	iFrameInfo.IsAirborne = isAirborne
+	iFrameInfo.OnLadder = onLadder
 	// PredictedVelocity: 输入向量
-	moveForward, moveRight := worldVelocityToMoveInput(
+	moveForward, moveRight := worldVelocityToMoveInputWithCrop(
 		float64(vel.X),
 		float64(vel.Y),
 		float64(viewAngleX), // Input axes are relative to yaw, never pitch.
 		iFrameInfo.PersistentButtons,
+		moveCropScale,
 	)
 
 	iFrameInfo.PredictedVelocity[0] = moveForward
@@ -253,7 +348,7 @@ func parsePlayerFrame(player *common.Player, addonButton int32, currentTick int,
 	iFrameInfo.PlayerImpulse = 0
 	iFrameInfo.PlayerSeed = 0
 	iFrameInfo.PlayerSubtype = 0
-	iFrameInfo.PlayerButtons = iFrameInfo.PersistentButtons | addonButton
+	iFrameInfo.PlayerButtons = applyMovementButtons(iFrameInfo.PersistentButtons|addonButton, moveForward, moveRight)
 
 	// 武器编码
 	var currWeaponID int32 = 0
@@ -335,22 +430,13 @@ func catmullRom(p0, p1, p2, p3, t float32) float32 {
 }
 
 func lerpAngle(a, b, t float32) float32 {
-	diff := b - a
-
+	aNorm := normalizeSignedAngle(a)
+	bNorm := normalizeSignedAngle(b)
+	diff := bNorm - aNorm
 	if diff > 180 {
 		diff -= 360
 	} else if diff < -180 {
 		diff += 360
 	}
-
-	result := a + diff*t
-
-	for result > 180 {
-		result -= 360
-	}
-	for result < -180 {
-		result += 360
-	}
-
-	return result
+	return normalizeSignedAngle(aNorm + diff*t)
 }

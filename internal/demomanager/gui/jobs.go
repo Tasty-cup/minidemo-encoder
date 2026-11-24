@@ -45,7 +45,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 	// page cannot use arbitrary file system paths as action arguments.
 	s.mu.Lock()
 	if req.Operation == "replay-uninstall" {
-		if _, ok := s.config.ReplayInstalls[managerPathKey(req.Path)]; !ok {
+		if _, ok := s.config.ReplayInstalls[demomanager.PathKey(req.Path)]; !ok {
 			s.mu.Unlock()
 			writeError(w, http.StatusBadRequest, "找不到本工具安装的回放记录")
 			return
@@ -59,7 +59,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, item := range existing {
-			if managerPathKey(item.Destination) == managerPathKey(req.Path) && !item.Managed {
+			if demomanager.PathKey(item.Destination) == demomanager.PathKey(req.Path) && !item.Managed {
 				found = true
 				break
 			}
@@ -70,7 +70,7 @@ func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if req.Operation == "legacy-uninstall" {
-		if _, ok := s.config.Installs[managerPathKey(req.Path)]; !ok {
+		if _, ok := s.config.Installs[demomanager.PathKey(req.Path)]; !ok {
 			s.mu.Unlock()
 			writeError(w, http.StatusBadRequest, "找不到旧版 .dem 安装记录")
 			return

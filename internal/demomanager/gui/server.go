@@ -268,24 +268,16 @@ func matchingRow(c *demomanager.Config, item demomanager.DemoItem, exported []de
 		Size: item.Size, Modified: item.Modified.Format("2006-01-02 15:04"),
 		VoiceStatus: c.ScanStatus(item.Path, item.Info),
 	}
-	if scan, ok := c.VoiceScans[managerPathKey(item.Path)]; ok &&
+	if scan, ok := c.VoiceScans[demomanager.PathKey(item.Path)]; ok &&
 		scan.Size == item.Size && scan.ModifiedNS == item.Modified.UnixNano() {
 		r.VoicePackets, r.VoiceError, r.ScannedMap = scan.Packets, scan.Error, scan.Map
 	}
-	_, r.Installed = c.Installs[managerPathKey(item.Path)]
+	_, r.Installed = c.Installs[demomanager.PathKey(item.Path)]
 	for _, v := range demomanager.FindExportedVoice(exported, item) {
 		r.ExportStatus = "存在同名导出 (" + v.Map + ")"
 		r.ExportWAV += len(v.Files)
 	}
 	return r
-}
-
-func managerPathKey(path string) string {
-	p := filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(p)
-	}
-	return p
 }
 
 func (s *Service) demos(w http.ResponseWriter, r *http.Request) {
@@ -447,8 +439,12 @@ func (s *Service) chosenItem(scope, path string) (demomanager.DemoItem, error) {
 	if err != nil {
 		return demomanager.DemoItem{}, err
 	}
+	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return demomanager.DemoItem{}, errors.New("Demo 不在当前配置的目录内，或不是常规文件")
+	}
+	wantKey := demomanager.PathKey(path)
 	for _, item := range rows {
-		if managerPathKey(item.Path) == managerPathKey(path) {
+		if demomanager.PathKey(item.Path) == wantKey {
 			info, err := os.Lstat(item.Path)
 			if err != nil {
 				return demomanager.DemoItem{}, err

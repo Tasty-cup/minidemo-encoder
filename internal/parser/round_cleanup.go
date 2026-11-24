@@ -119,7 +119,7 @@ func clearTransientRoundState() {
 	recentInferredPurchases = make(map[rawPurchaseKey]inferredPurchaseEvidence)
 	pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
 	pendingBombPlant = nil
-	playerLastScopedState = make(map[uint64]bool)
+	playerScopeStates = make(map[string]sniperScopeState)
 	weaponTracker = NewWeaponTracker()
 
 	for playerName := range encoder.PlayerFramesMap {

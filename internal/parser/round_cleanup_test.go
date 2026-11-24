@@ -37,7 +37,7 @@ func TestDiscardRoundDataRemovesAllRoundArtifacts(t *testing.T) {
 	recentPickups = make(map[TickPlayer]int)
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
-	playerLastScopedState = make(map[uint64]bool)
+	playerScopeStates = make(map[string]sniperScopeState)
 	weaponTracker = NewWeaponTracker()
 
 	discardRoundData(1)
@@ -98,7 +98,7 @@ func TestResetDetectedMatchDataRemovesOnlyRoundDirectories(t *testing.T) {
 	recentPickups = make(map[TickPlayer]int)
 	recentRawPurchases = make(map[rawPurchaseKey]rawPurchaseEvent)
 	pendingWeaponDrops = make(map[string][]int)
-	playerLastScopedState = make(map[uint64]bool)
+	playerScopeStates = make(map[string]sniperScopeState)
 	weaponTracker = NewWeaponTracker()
 
 	resetDetectedMatchData()

@@ -142,7 +142,7 @@ var (
 	// Reconstruct bounded input after frame interpolation.
 	grenadeFireEvidenceByPlayer map[string][]grenadeFireEvidence
 
-	playerLastScopedState map[uint64]bool
+	playerScopeStates map[string]sniperScopeState
 
 	recentPickups map[TickPlayer]int
 
@@ -178,7 +178,15 @@ func initializePlayerInRound(player *common.Player, roundPurchases *RoundPurchas
 // 根据相邻 Demo 帧的真实 tick 间隔补齐回放帧。
 func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate float64) {
 	frames := encoder.PlayerFramesMap[playerName]
+	if len(frames) == 0 {
+		return
+	}
 	if len(frames) < 2 {
+		if eventButtons, ok := buttonTickMap[TickPlayer{frames[0].SourceTick, steamID}]; ok {
+			frames[0].PlayerButtons |= eventButtons
+		}
+		reconstructMoveInputs(frames, tickrate)
+		encoder.PlayerFramesMap[playerName] = frames
 		return
 	}
 
@@ -197,7 +205,25 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 		nextFrame := frames[i+1]
 		tickGap := nextFrame.SourceTick - prevFrame.SourceTick
 		if tickGap <= 0 {
-			interpolated = append(interpolated, nextFrame)
+			if tickGap == 0 && len(interpolated) > 0 {
+				// Coalesce duplicate same-tick snapshots without adding an extra playback frame.
+				last := &interpolated[len(interpolated)-1]
+				mergedNext := applyExactButtons(nextFrame)
+				last.PlayerButtons = (last.PlayerButtons &^ movementButtonMask) | (mergedNext.PlayerButtons &^ movementButtonMask)
+				last.PersistentButtons = mergedNext.PersistentButtons
+				if last.CSWeaponID == int32(CSWeapon_NONE) && mergedNext.CSWeaponID != int32(CSWeapon_NONE) {
+					last.CSWeaponID = mergedNext.CSWeaponID
+				}
+				if mergedNext.AdditionalFields != 0 {
+					last.AdditionalFields |= mergedNext.AdditionalFields
+					last.AtOrigin = mergedNext.AtOrigin
+					last.AtAngles = mergedNext.AtAngles
+					last.AtVelocity = mergedNext.AtVelocity
+				}
+				last.Origin = mergedNext.Origin
+				last.ActualVelocity = mergedNext.ActualVelocity
+				last.PredictedAngles = mergedNext.PredictedAngles
+			}
 			continue
 		}
 
@@ -207,6 +233,9 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 		}
 
 		persistentButtons := prevFrame.PersistentButtons
+		interpAirborne := nextFrame.IsAirborne &&
+			(prevFrame.IsAirborne || prevFrame.PlayerButtons&IN_JUMP != 0 || nextFrame.Origin[2] > prevFrame.Origin[2]+0.5)
+		interpLadder := prevFrame.OnLadder && nextFrame.OnLadder
 		for step := 1; step < steps; step++ {
 			t := float32(step) / float32(steps)
 			actualVelocity := [3]float32{
@@ -219,12 +248,16 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 				lerp(prevFrame.PredictedVelocity[1], nextFrame.PredictedVelocity[1], t),
 				lerp(prevFrame.PredictedVelocity[2], nextFrame.PredictedVelocity[2], t),
 			}
-			pitch := lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t)
-			yaw := lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t)
+			pitch := normalizePitch(lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t))
+			yaw := normalizeYaw(lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t))
 			origin := [3]float32{
 				lerp(prevFrame.Origin[0], nextFrame.Origin[0], t),
 				lerp(prevFrame.Origin[1], nextFrame.Origin[1], t),
 				lerp(prevFrame.Origin[2], nextFrame.Origin[2], t),
+			}
+			moveCropScale := prevFrame.MoveCropScale
+			if prevFrame.MoveCropScale > 0 && nextFrame.MoveCropScale > 0 {
+				moveCropScale = lerp(prevFrame.MoveCropScale, nextFrame.MoveCropScale, t)
 			}
 			sourcePosition := float64(prevFrame.SourceTick) + float64(tickGap)*float64(t)
 			sourceTick := int(math.Round(sourcePosition))
@@ -242,6 +275,9 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 				SourceTick:        sourceTick,
 				SourcePosition:    sourcePosition,
 				PersistentButtons: persistentButtons,
+				MoveCropScale:     moveCropScale,
+				IsAirborne:        interpAirborne,
+				OnLadder:          interpLadder,
 				ActualVelocity:    actualVelocity,
 				PredictedVelocity: predictedVelocity,
 				PredictedAngles: [2]float32{
@@ -260,19 +296,29 @@ func interpolateFrames(playerName string, steamID uint64, targetRate, tickrate f
 		interpolated = append(interpolated, applyExactButtons(nextFrame))
 	}
 
-	// De-duplicate held GOTV positions and derive consistent horizontal
-	// movement commands AFTER tick-gap interpolation, not independently from
-	// the source's repeated networked snapshots. Never rewrite native-rate
-	// recordings that did not require an interpolation pass.
+	// Reconstruct stalled HLTV/GOTV snapshots across BOTH native-rate and
+	// upsampled demos (the span filter is a no-op on clean continuous paths),
+	// then solve consistent Source movement inputs and WASD buttons.
+	adjustedPositions, adjustedInputs := stabilizeGOTVTrajectory(interpolated, tickrate)
+	reconstructMoveInputs(interpolated, tickrate)
+	removedSnapshots := 0
 	if needInterpolation {
-		adjustedPositions, adjustedInputs := stabilizeGOTVTrajectory(interpolated, tickrate)
-		removedSnapshots := compactRedundantGOTVKeyframes(interpolated, tickrate)
-		if adjustedPositions > 0 || removedSnapshots > 0 {
-			ilog.InfoLogger.Printf("GOTV REC replay motion optimized %s: positions=%d inputs=%d duplicate_keyframes_removed=%d",
-				playerName, adjustedPositions, adjustedInputs, removedSnapshots)
-		}
+		removedSnapshots = compactRedundantGOTVKeyframes(interpolated, tickrate)
+	}
+	if adjustedPositions > 0 || removedSnapshots > 0 {
+		ilog.InfoLogger.Printf("GOTV REC replay motion optimized %s: positions=%d inputs=%d duplicate_keyframes_removed=%d",
+			playerName, adjustedPositions, adjustedInputs, removedSnapshots)
 	}
 	encoder.PlayerFramesMap[playerName] = interpolated
+}
+
+func lastActiveWeaponBefore(frames []encoder.FrameInfo, beforeIdx int) int32 {
+	for i := beforeIdx - 1; i >= 0; i-- {
+		if frames[i].CSWeaponID != int32(CSWeapon_NONE) {
+			return frames[i].CSWeaponID
+		}
+	}
+	return int32(CSWeapon_NONE)
 }
 
 func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickrate float64) bool {
@@ -288,7 +334,16 @@ func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickra
 		return false
 	}
 	if first == 0 || frames[first].SourceTick == startTick {
-		encoder.PlayerFramesMap[playerName] = frames[first:]
+		trimmed := append([]encoder.FrameInfo(nil), frames[first:]...)
+		if first > 0 && trimmed[0].CSWeaponID == int32(CSWeapon_NONE) {
+			trimmed[0].CSWeaponID = lastActiveWeaponBefore(frames, first)
+		}
+		trimmed[0].PredictedAngles[0] = normalizePitch(trimmed[0].PredictedAngles[0])
+		trimmed[0].PredictedAngles[1] = normalizeYaw(trimmed[0].PredictedAngles[1])
+		if exactButtons, ok := buttonTickMap[TickPlayer{trimmed[0].SourceTick, steamID}]; ok {
+			trimmed[0].PlayerButtons |= exactButtons
+		}
+		encoder.PlayerFramesMap[playerName] = trimmed
 		return true
 	}
 
@@ -296,7 +351,13 @@ func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickra
 	nextFrame := frames[first]
 	tickGap := nextFrame.SourceTick - prevFrame.SourceTick
 	if tickGap <= 0 {
-		encoder.PlayerFramesMap[playerName] = frames[first:]
+		trimmed := append([]encoder.FrameInfo(nil), frames[first:]...)
+		if trimmed[0].CSWeaponID == int32(CSWeapon_NONE) {
+			trimmed[0].CSWeaponID = lastActiveWeaponBefore(frames, first)
+		}
+		trimmed[0].PredictedAngles[0] = normalizePitch(trimmed[0].PredictedAngles[0])
+		trimmed[0].PredictedAngles[1] = normalizeYaw(trimmed[0].PredictedAngles[1])
+		encoder.PlayerFramesMap[playerName] = trimmed
 		return true
 	}
 
@@ -316,8 +377,12 @@ func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickra
 		lerp(prevFrame.PredictedVelocity[1], nextFrame.PredictedVelocity[1], t),
 		lerp(prevFrame.PredictedVelocity[2], nextFrame.PredictedVelocity[2], t),
 	}
-	pitch := lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t)
-	yaw := lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t)
+	pitch := normalizePitch(lerpAngle(prevFrame.PredictedAngles[0], nextFrame.PredictedAngles[0], t))
+	yaw := normalizeYaw(lerpAngle(prevFrame.PredictedAngles[1], nextFrame.PredictedAngles[1], t))
+	moveCropScale := prevFrame.MoveCropScale
+	if prevFrame.MoveCropScale > 0 && nextFrame.MoveCropScale > 0 {
+		moveCropScale = lerp(prevFrame.MoveCropScale, nextFrame.MoveCropScale, t)
+	}
 	persistentButtons := prevFrame.PersistentButtons
 	var eventButtons int32
 	if exactButtons, ok := buttonTickMap[TickPlayer{startTick, steamID}]; ok {
@@ -326,20 +391,17 @@ func trimFramesFromTick(playerName string, steamID uint64, startTick int, tickra
 	if persistentButtons&IN_USE == 0 && nextFrame.PersistentButtons&IN_USE != 0 && eventButtons&IN_USE != 0 {
 		persistentButtons |= IN_USE
 	}
-	buttons := persistentButtons | eventButtons
+	buttons := applyMovementButtons(persistentButtons|eventButtons, predictedVelocity[0], predictedVelocity[1])
 
-	activeWeapon := int32(CSWeapon_NONE)
-	for i := first - 1; i >= 0; i-- {
-		if frames[i].CSWeaponID != int32(CSWeapon_NONE) {
-			activeWeapon = frames[i].CSWeaponID
-			break
-		}
-	}
+	activeWeapon := lastActiveWeaponBefore(frames, first)
 
 	boundary := encoder.FrameInfo{
 		SourceTick:        startTick,
 		SourcePosition:    float64(startTick),
 		PersistentButtons: persistentButtons,
+		MoveCropScale:     moveCropScale,
+		IsAirborne:        prevFrame.IsAirborne,
+		OnLadder:          prevFrame.OnLadder,
 		ActualVelocity:    actualVelocity,
 		PredictedVelocity: predictedVelocity,
 		PredictedAngles: [2]float32{
@@ -444,9 +506,10 @@ func saveDemoInfo() {
 	infoFile := filepath.Join(outputBaseDir, "demo_info.json")
 
 	info := map[string]interface{}{
-		"tick_rate":  detectedTickRate,
-		"frame_rate": detectedFrameRate,
-		"time_scale": timeScaleFactor,
+		"tick_rate":   detectedTickRate,
+		"frame_rate":  detectedFrameRate,
+		"output_rate": targetFrameRate,
+		"time_scale":  timeScaleFactor,
 	}
 
 	data, err := json.MarshalIndent(info, "", "  ")
@@ -459,6 +522,12 @@ func saveDemoInfo() {
 	ilog.InfoLogger.Printf("Demo信息已保存到: %s", infoFile)
 }
 
+type sniperScopeState struct {
+	weaponID         int64
+	zoomLevel        int
+	shotUnscopedTick int
+}
+
 // 判断是否为狙击步枪
 func isSniperRifle(weapon *common.Equipment) bool {
 	if weapon == nil {
@@ -469,6 +538,91 @@ func isSniperRifle(weapon *common.Equipment) bool {
 		return true
 	}
 	return false
+}
+
+func isBoltActionSniper(weapon *common.Equipment) bool {
+	if weapon == nil {
+		return false
+	}
+	return weapon.Type == common.EqAWP || weapon.Type == common.EqScout
+}
+
+func updateSniperScopeButton(player *common.Player, activeWeapon *common.Equipment, currentTick int, tickRate float64, currentButtons int32) int32 {
+	if player == nil {
+		return 0
+	}
+	if !isSniperRifle(activeWeapon) {
+		return stepSniperScopeState(player.Name, 0, false, false, 0, false, currentTick, tickRate, currentButtons)
+	}
+
+	currentZoom := int(activeWeapon.ZoomLevel())
+	if currentZoom == 0 && player.IsScoped() {
+		currentZoom = 1
+	}
+
+	currentResumeZoom := false
+	if player.Entity != nil {
+		if pv, ok := player.Entity.PropertyValue("m_bResumeZoom"); ok {
+			currentResumeZoom = pv.BoolVal()
+		}
+	}
+
+	return stepSniperScopeState(
+		player.Name,
+		activeWeapon.UniqueID(),
+		true,
+		isBoltActionSniper(activeWeapon),
+		currentZoom,
+		currentResumeZoom,
+		currentTick,
+		tickRate,
+		currentButtons,
+	)
+}
+
+func stepSniperScopeState(playerName string, weaponID int64, isScopedWeapon, isBoltAction bool, currentZoom int, currentResumeZoom bool, currentTick int, tickRate float64, currentButtons int32) int32 {
+	if !isScopedWeapon {
+		delete(playerScopeStates, playerName)
+		return 0
+	}
+
+	prev, exists := playerScopeStates[playerName]
+	if !exists || prev.weaponID != weaponID {
+		playerScopeStates[playerName] = sniperScopeState{
+			weaponID:  weaponID,
+			zoomLevel: currentZoom,
+		}
+		return 0
+	}
+
+	var attack2 int32
+	shotUnscopedTick := prev.shotUnscopedTick
+	maxAutoRescopeTicks := int(math.Round(tickRate * 2.2))
+
+	if currentZoom != prev.zoomLevel {
+		isShotUnscope := currentZoom == 0 && (currentResumeZoom || (currentButtons&IN_ATTACK != 0 && isBoltAction))
+		isAutoRescope := prev.zoomLevel == 0 && currentZoom > 0 &&
+			shotUnscopedTick > 0 && currentTick-shotUnscopedTick <= maxAutoRescopeTicks
+
+		switch {
+		case isShotUnscope:
+			shotUnscopedTick = currentTick
+		case isAutoRescope:
+			shotUnscopedTick = 0
+		default:
+			attack2 = IN_ATTACK2
+			shotUnscopedTick = 0
+		}
+	} else if shotUnscopedTick > 0 && currentTick-shotUnscopedTick > maxAutoRescopeTicks {
+		shotUnscopedTick = 0
+	}
+
+	playerScopeStates[playerName] = sniperScopeState{
+		weaponID:         weaponID,
+		zoomLevel:        currentZoom,
+		shotUnscopedTick: shotUnscopedTick,
+	}
+	return attack2
 }
 
 // Start preserves the former one-mode entry point for Go callers.
@@ -534,7 +688,6 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 	frameRateDetected = false
 	detectedTickRate, detectedFrameRate, timeScaleFactor = 128, 128, 1
 	needInterpolation = false
-	playerLastZ = make(map[string]float32)
 	playerLastFrame = make(map[string]*PlayerLastFrame)
 	playerLastKeyframeTick = make(map[string]int)
 	bufWeaponMap = make(map[string]int32)
@@ -566,7 +719,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 	pendingFreezeRecords = make(map[int]pendingFreezeRecord)
 	buttonTickMap = make(map[TickPlayer]int32, 1000)
 	grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
-	playerLastScopedState = make(map[uint64]bool)
+	playerScopeStates = make(map[string]sniperScopeState)
 	recentPickups = make(map[TickPlayer]int)
 
 	var (
@@ -641,6 +794,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 			observePurchaseState(player, currentRound.roundNum, currentTick, roundTime, liveTime, inBuyWindow, currentRoundPurchases)
 
 			if !player.IsAlive() {
+				delete(playerScopeStates, player.Name)
 				continue
 			}
 
@@ -659,17 +813,9 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 				}
 
 				activeWeapon := player.ActiveWeapon()
-				if isSniperRifle(activeWeapon) {
-					currentScoped := player.IsScoped()
-					if lastScoped, exists := playerLastScopedState[steamID]; exists {
-						if currentScoped != lastScoped {
-							addonButton |= IN_ATTACK2
-						}
-					}
-					playerLastScopedState[steamID] = currentScoped
-				}
+				addonButton |= updateSniperScopeButton(player, activeWeapon, currentTick, iParser.TickRate(), addonButton)
 
-				if err := parsePlayerFrame(player, addonButton, currentTick, iParser.TickRate(), currentRound.inFreezeTime); err != nil {
+				if err := parsePlayerFrame(player, addonButton, currentTick, iParser.TickRate(), false); err != nil {
 					recErrors = append(recErrors, err)
 				}
 			}()
@@ -1143,7 +1289,7 @@ func StartWithOptions(filePath string, opts Options) (runErr error) {
 		pendingInventoryAdditions = make(map[uint64][]inventoryAdditionEvidence)
 		grenadeFireEvidenceByPlayer = make(map[string][]grenadeFireEvidence)
 		pendingBombPlant = nil
-		playerLastScopedState = make(map[uint64]bool)
+		playerScopeStates = make(map[string]sniperScopeState)
 
 		Players := getAllPlayers(gs)
 		seenNames := make(map[string]uint64, len(Players))

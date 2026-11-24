@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hx-w/minidemo-encoder/internal/demomanager"
 	"github.com/hx-w/minidemo-encoder/internal/parser"
 )
 
@@ -95,7 +96,7 @@ func (s *Service) explorerTarget(req explorerRequest) (string, bool, error) {
 			return "", false, err
 		}
 		for _, item := range existing {
-			if managerPathKey(item.Destination) == managerPathKey(req.Path) {
+			if demomanager.PathKey(item.Destination) == demomanager.PathKey(req.Path) {
 				target = item.Destination
 				break
 			}
@@ -110,7 +111,7 @@ func (s *Service) explorerTarget(req explorerRequest) (string, bool, error) {
 			return "", false, err
 		}
 		for _, voice := range outputs {
-			if managerPathKey(voice.Dir) == managerPathKey(req.Path) {
+			if demomanager.PathKey(voice.Dir) == demomanager.PathKey(req.Path) {
 				target = voice.Dir
 				break
 			}
@@ -121,8 +122,8 @@ func (s *Service) explorerTarget(req explorerRequest) (string, bool, error) {
 		}
 		root = c.GameDir
 		for _, rec := range c.ManagedInstalls() {
-			if managerPathKey(rec.Destination) == managerPathKey(req.Path) &&
-				managerPathKey(rec.GameRoot) == managerPathKey(c.GameDir) {
+			if demomanager.PathKey(rec.Destination) == demomanager.PathKey(req.Path) &&
+				demomanager.PathKey(rec.GameRoot) == demomanager.PathKey(c.GameDir) {
 				target = rec.Destination
 				selectFile = true
 				break

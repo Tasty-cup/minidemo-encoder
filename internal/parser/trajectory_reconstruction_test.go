@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"math"
 	"testing"
 
 	"github.com/hx-w/minidemo-encoder/internal/encoder"
@@ -14,7 +13,7 @@ func trajectoryFixture(xs []float32, speed float32) []encoder.FrameInfo {
 			SourceTick: 100 + i, SourcePosition: float64(100 + i),
 			Origin:            [3]float32{x, 10, 64},
 			ActualVelocity:    [3]float32{speed, 0, 0},
-			PredictedVelocity: [3]float32{speed * 450 / 250, 0, 0},
+			PredictedVelocity: [3]float32{speed, 0, 0},
 			PredictedAngles:   [2]float32{0, 0},
 		}
 	}
@@ -40,17 +39,21 @@ func TestStabilizeGOTVHeldPositionReconstructsMotionAndKeyframes(t *testing.T) {
 	if frames[3].AtOrigin != frames[3].Origin {
 		t.Fatal("explicit correction keyframe must track smoothed origin")
 	}
-	if frames[3].PlayerButtons != IN_ATTACK || frames[3].CSWeaponID != 11 {
+	if frames[3].PlayerButtons&^movementButtonMask != IN_ATTACK || frames[3].CSWeaponID != 11 {
 		t.Fatal("weapon/fire event modified during trajectory stabilization")
+	}
+	if frames[3].PlayerButtons&IN_FORWARD == 0 {
+		t.Fatal("expected IN_FORWARD button synced with forward movement")
 	}
 	if frames[3].PredictedAngles != before[3].PredictedAngles ||
 		frames[3].Origin[2] != before[3].Origin[2] ||
 		frames[3].SourceTick != before[3].SourceTick {
 		t.Fatal("pitch/yaw, altitude or event time modified")
 	}
-	for i := range frames {
-		if d := math.Abs(float64(frames[i].Origin[0] - before[i].Origin[0])); d > 3.001 {
-			t.Fatalf("position at %d moved too far: %.3f", i, d)
+	for i := 1; i < len(frames); i++ {
+		step := float64(frames[i].Origin[0] - frames[i-1].Origin[0])
+		if step <= 0 || step > 2.0 {
+			t.Fatalf("expected smooth monotonic steps in [0, 2], step at %d was %.3f", i, step)
 		}
 	}
 }
@@ -123,7 +126,7 @@ func TestStabilizeGOTVDoesNotReapplyWhenNoRecords(t *testing.T) {
 	}
 }
 
-func TestInterpolateFramesUsesStabilizationOnlyForUpsampledGOTV(t *testing.T) {
+func TestInterpolateFramesRepairsStalledSnapshotsAndPreservesCleanPaths(t *testing.T) {
 	const name = "stale"
 	oldNeed := needInterpolation
 	oldButtons := buttonTickMap
@@ -133,20 +136,34 @@ func TestInterpolateFramesUsesStabilizationOnlyForUpsampledGOTV(t *testing.T) {
 		delete(encoder.PlayerFramesMap, name)
 	}()
 	buttonTickMap = map[TickPlayer]int32{}
-	setup := func() {
+	setupStalled := func() {
 		encoder.PlayerFramesMap[name] = trajectoryFixture(
 			[]float32{0, 1, 1, 1, 1, 7, 8, 9, 10, 11, 12, 13, 14}, 170)
 	}
-	setup()
+	// Native 128Hz HLTV demos can also hold entity origins; repair them too.
+	setupStalled()
 	needInterpolation = false
 	interpolateFrames(name, 123, 128, 128)
-	oldX := encoder.PlayerFramesMap[name][3].Origin[0]
-	setup()
+	nativeRepairedX := encoder.PlayerFramesMap[name][3].Origin[0]
+	if nativeRepairedX <= 1.5 {
+		t.Fatalf("native HLTV held snapshot was not repaired: x=%.3f", nativeRepairedX)
+	}
+	// Continuous native paths must keep their positions intact while syncing inputs/WASD.
+	encoder.PlayerFramesMap[name] = trajectoryFixture(
+		[]float32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 128)
+	needInterpolation = false
+	interpolateFrames(name, 123, 128, 128)
+	for i, f := range encoder.PlayerFramesMap[name] {
+		if f.Origin[0] != float32(i) {
+			t.Fatalf("continuous position at %d mutated: %.3f", i, f.Origin[0])
+		}
+	}
+	setupStalled()
 	needInterpolation = true
 	interpolateFrames(name, 123, 128, 128)
-	newX := encoder.PlayerFramesMap[name][3].Origin[0]
-	if newX <= oldX {
-		t.Fatalf("interpolated GOTV should be smoothed, native-rate must remain unchanged: %v <= %v", newX, oldX)
+	gotvRepairedX := encoder.PlayerFramesMap[name][3].Origin[0]
+	if gotvRepairedX <= 1.5 {
+		t.Fatalf("interpolated GOTV held snapshot was not repaired: x=%.3f", gotvRepairedX)
 	}
 }
 
@@ -319,12 +336,15 @@ func TestStabilizeGOTVBurstHeldFlatPosition(t *testing.T) {
 	for i, f := range frames {
 		if f.Origin[2] != before[i].Origin[2] ||
 			f.PredictedAngles != before[i].PredictedAngles ||
-			f.PlayerButtons != before[i].PlayerButtons ||
+			f.PlayerButtons&^movementButtonMask != before[i].PlayerButtons ||
 			f.SourceTick != before[i].SourceTick {
 			t.Fatalf("immutable game state changed at %d", i)
 		}
-		if math.Abs(float64(f.Origin[0]-before[i].Origin[0])) > 3.001 {
-			t.Fatalf("reconstruction moved a frame beyond 3u at %d", i)
+		if i > 0 {
+			step := float64(f.Origin[0] - frames[i-1].Origin[0])
+			if step > 3.1 {
+				t.Fatalf("residual burst jump left at %d: step=%.3f", i, step)
+			}
 		}
 	}
 }

@@ -118,6 +118,7 @@ func init() {
 		"Paracord Knife":  CSWeapon_KNIFE_CORD,
 		"Bayonet":         CSWeapon_BAYONET,
 		"Classic Knife":   CSWeapon_KNIFE_CLASSIC,
+		"M9 Bayonet":      CSWeapon_KNIFE_M9_BAYONET,
 		"M9 Baynonet":     CSWeapon_KNIFE_M9_BAYONET,
 		"Bowie Knife":     CSWeapon_KNIFE_SURVIVAL_BOWIE,
 		"Falchion Knife":  CSWeapon_KNIFE_FALCHION,

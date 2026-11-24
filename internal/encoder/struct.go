@@ -13,6 +13,9 @@ type FrameInfo struct {
 	// This permits output rates higher than the source tick rate.
 	SourcePosition    float64
 	PersistentButtons int32
+	MoveCropScale     float32
+	IsAirborne        bool
+	OnLadder          bool
 	PlayerButtons     int32
 	PlayerImpulse     int32
 	ActualVelocity    [3]float32

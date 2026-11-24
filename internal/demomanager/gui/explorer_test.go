@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hx-w/minidemo-encoder/internal/demomanager"
 	"github.com/hx-w/minidemo-encoder/internal/parser"
 )
 
@@ -33,7 +34,7 @@ func TestExplorerTargetsAreKnownAndInsideConfiguredRoots(t *testing.T) {
 		{explorerRequest{Kind: "demo", Scope: "game", Path: gameDemo}, gameDemo, true},
 	} {
 		actual, selected, err := s.explorerTarget(test.req)
-		if err != nil || managerPathKey(actual) != managerPathKey(test.target) || selected != test.selectFile {
+		if err != nil || demomanager.PathKey(actual) != demomanager.PathKey(test.target) || selected != test.selectFile {
 			t.Fatalf("target %+v: got %q selected=%t error=%v", test.req, actual, selected, err)
 		}
 	}

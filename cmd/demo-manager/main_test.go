@@ -46,7 +46,7 @@ func TestMenuSetupInstallUninstallFromScriptedInput(t *testing.T) {
 		t.Fatal("manager altered original library demo")
 	}
 	cfg, err := demomanager.Load(configPath, root)
-	if err != nil || cfg.GameDir != game || cfg.LibraryDir != lib || len(cfg.Installs) != 0 {
+	if err != nil || demomanager.PathKey(cfg.GameDir) != demomanager.PathKey(game) || demomanager.PathKey(cfg.LibraryDir) != demomanager.PathKey(lib) || len(cfg.Installs) != 0 {
 		t.Fatalf("menu settings not saved: %+v %v", cfg, err)
 	}
 }
