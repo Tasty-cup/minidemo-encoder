@@ -1,0 +1,7 @@
+#AOCI-ROOT-MANIFEST: 1
+#Format-Version: cognition-volumes/v1
+#Locale: zh-CN
+#Project: CS:GO Legacy Demo 解析、BotMimic/bot_replay 录制包与分人语音工作流工具集（含 CLI 解析器、终端管理器与本地 Demo Studio 桌面 GUI）。
+#Global-Invariants: 1) 只处理 CS:GO Legacy HL2DEMO，明确拒绝 CS2 的 game/csgo；2) .rec 回放与语音提取/安装严格解耦，pregame/full/voice 输出目录互不覆盖；3) 所有文件操作必须校验 PathKey 与 EvalSymlinks 防逃逸且哈希一致才可卸载。
+#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
+#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled
