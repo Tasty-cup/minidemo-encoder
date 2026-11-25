@@ -28,15 +28,23 @@ func (s *Service) installReplay(req jobRequest, id string) error {
 			continue
 		}
 		path := filepath.Join(outputRoot, string(entry.Mode), plan.Map, plan.Demo)
+		needParse := false
 		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
-			s.updateJob(id, fmt.Sprintf("地图 %s · %s 缺少 %s 解析结果，正在自动解析…", plan.Map, plan.Demo, entry.Mode), 0, 2)
+			needParse = true
+		} else if statErr != nil {
+			return statErr
+		} else if valErr := parser.ValidateReplayModeDir(path, entry.Mode); valErr != nil {
+			// An incomplete or broken previous output directory should be reparsed
+			// cleanly rather than failing validation during installation.
+			needParse = true
+		}
+		if needParse {
+			s.updateJob(id, fmt.Sprintf("地图 %s · %s 缺少有效的 %s 解析结果，正在自动解析…", plan.Map, plan.Demo, entry.Mode), 0, 2)
 			if err := parser.Run(req.Path, parser.Options{
 				Mode: entry.Mode, OutputRoot: outputRoot, Voice: parser.VoiceOff,
 			}); err != nil {
 				return fmt.Errorf("解析 %s 失败: %w", entry.Mode, err)
 			}
-		} else if statErr != nil {
-			return statErr
 		}
 	}
 	s.updateJob(id, fmt.Sprintf("正在校验并安装：%s / %s", plan.Map, plan.Demo), 1, 2)

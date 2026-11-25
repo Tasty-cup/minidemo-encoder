@@ -292,7 +292,10 @@ func (c *Config) InstallReplay(demoPath string, mode parser.PlaybackMode, config
 			return nil, err
 		}
 		if _, ok := c.installedReplayByPath(s.Destination); ok {
-			return nil, fmt.Errorf("installation record exists for %s; verify/uninstall it first", s.Destination)
+			// The destination folder no longer exists on disk (already removed
+			// externally). Clear the stale registry entry so re-installation is
+			// never deadlocked.
+			delete(c.ReplayInstalls, pathKey(s.Destination))
 		}
 		files, err := regularReplayFiles(s.Path)
 		if err != nil {
@@ -480,6 +483,14 @@ func (c *Config) UninstallReplay(destination, configPath string) error {
 	rec, ok := c.ReplayInstalls[key]
 	if !ok {
 		return errors.New("this Bot Replay installation was not created by this manager")
+	}
+	if _, statErr := os.Lstat(rec.Destination); errors.Is(statErr, os.ErrNotExist) {
+		delete(c.ReplayInstalls, key)
+		if err := c.Save(configPath); err != nil {
+			c.ReplayInstalls[key] = rec
+			return fmt.Errorf("failed to clear stale replay record: %w", err)
+		}
+		return nil
 	}
 	if err := c.ValidateManagedReplay(rec); err != nil {
 		return err
