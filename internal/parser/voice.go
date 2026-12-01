@@ -90,6 +90,41 @@ type VoiceManifest struct {
 	Turns          []VoiceTurn `json:"turns"`
 }
 
+func selectVoiceSpeakerPlayer(players []*democommon.Player, steamID uint64, clientSlot int32) *democommon.Player {
+	if steamID == 0 {
+		return nil
+	}
+	var best *democommon.Player
+	bestScore := -1
+	for _, player := range players {
+		if player == nil || player.SteamID64 != steamID {
+			continue
+		}
+		score := 0
+		if player.Team == democommon.TeamTerrorists || player.Team == democommon.TeamCounterTerrorists {
+			score += 8
+		} else if player.Team == democommon.TeamSpectators {
+			score += 2
+		}
+		if player.IsConnected {
+			score += 4
+		}
+		if player.EntityID == int(clientSlot)+1 {
+			score += 2
+		}
+		if player.Name != "" {
+			score++
+		}
+		if best == nil || score > bestScore ||
+			(score == bestScore && (player.EntityID < best.EntityID ||
+				(player.EntityID == best.EntityID && player.UserID < best.UserID))) {
+			best = player
+			bestScore = score
+		}
+	}
+	return best
+}
+
 func scanVoicePackets(demoPath string) (*VoiceManifest, []voicePacket, error) {
 	f, err := os.Open(demoPath)
 	if err != nil {
@@ -131,26 +166,22 @@ func scanVoicePackets(demoPath string) (*VoiceManifest, []voicePacket, error) {
 		team, life, name := "unknown", "unknown", ""
 		// SteamID64 is often zero for bots. Client slot remains available
 		// to distinguish zero-SteamID speakers without inventing identities.
-		if id != 0 {
-			for _, player := range p.GameState().Participants().All() {
-				if player == nil || player.SteamID64 != id {
-					continue
-				}
-				name = player.Name
-				if player.IsAlive() {
-					life = "alive"
-				} else {
-					life = "dead"
-				}
-				switch player.Team {
-				case democommon.TeamTerrorists:
-					team = "T"
-				case democommon.TeamCounterTerrorists:
-					team = "CT"
-				case democommon.TeamSpectators:
-					team = "spectator"
-				}
-				break
+		// Participants().All() has random map order; score candidates
+		// deterministically so stale disconnected/unassigned entries never flip team.
+		if player := selectVoiceSpeakerPlayer(p.GameState().Participants().All(), id, v.GetClient()); player != nil {
+			name = player.Name
+			if player.IsAlive() {
+				life = "alive"
+			} else {
+				life = "dead"
+			}
+			switch player.Team {
+			case democommon.TeamTerrorists:
+				team = "T"
+			case democommon.TeamCounterTerrorists:
+				team = "CT"
+			case democommon.TeamSpectators:
+				team = "spectator"
 			}
 		}
 		packets = append(packets, voicePacket{
@@ -190,6 +221,13 @@ func voicePeriodAtTick(periods []PhaseEvent, tick int) (index, round, start int,
 	return
 }
 
+func lastTeamOrEmpty(last *VoiceTurn) string {
+	if last == nil {
+		return ""
+	}
+	return last.Team
+}
+
 func joinVoicePackets(packets []voicePacket, periods []PhaseEvent, tickRate float64) []VoiceTurn {
 	bySpeaker := make(map[string][]voicePacket)
 	for _, packet := range packets {
@@ -210,11 +248,13 @@ func joinVoicePackets(packets []voicePacket, periods []PhaseEvent, tickRate floa
 		})
 		var last *VoiceTurn
 		for _, packet := range parts {
+			sameTeam := packet.Team == lastTeamOrEmpty(last) ||
+				packet.Team == "unknown" || lastTeamOrEmpty(last) == "unknown"
 			merge := last != nil &&
 				packet.Seconds >= last.LastPacketSeconds &&
 				packet.Seconds-last.LastPacketSeconds <= 0.7 &&
 				packet.Period == last.PeriodIndex &&
-				packet.Team == last.Team && packet.LifeState == last.LifeState &&
+				sameTeam && packet.LifeState == last.LifeState &&
 				packet.Name == last.PlayerName
 			if !merge {
 				turns = append(turns, VoiceTurn{
@@ -229,6 +269,9 @@ func joinVoicePackets(packets []voicePacket, periods []PhaseEvent, tickRate floa
 				})
 				last = &turns[len(turns)-1]
 			} else {
+				if last.Team == "unknown" && packet.Team != "unknown" {
+					last.Team = packet.Team
+				}
 				last.LastPacketTick = packet.Tick
 				last.LastPacketSeconds = packet.Seconds
 				last.PacketCount++

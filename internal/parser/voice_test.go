@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	democommon "github.com/markus-wa/demoinfocs-golang/v4/pkg/demoinfocs/common"
 )
 
 func TestVoicePeriodAtTick(t *testing.T) {
@@ -133,5 +135,60 @@ func TestVoiceFailureDoesNotReplacePublishedOutput(t *testing.T) {
 	saved, err := os.ReadFile(old)
 	if err != nil || string(saved) != "previous-good-output" {
 		t.Fatalf("published data changed before commit: %q %v", saved, err)
+	}
+}
+
+func TestJoinVoicePacketsMergesTransientUnknownTeamFlicker(t *testing.T) {
+	periods := []PhaseEvent{
+		{Kind: "official", Round: 3, StartTick: 54176, EndTick: 56000},
+	}
+	packets := []voicePacket{
+		{Tick: 54308, Seconds: 424.28, SteamID: 76561198828038868, Client: 10, Name: "SteelZKZ", Team: "unknown", LifeState: "alive", Bytes: 128},
+		{Tick: 54356, Seconds: 424.65, SteamID: 76561198828038868, Client: 10, Name: "SteelZKZ", Team: "CT", LifeState: "alive", Bytes: 128},
+		{Tick: 54364, Seconds: 424.71, SteamID: 76561198828038868, Client: 10, Name: "SteelZKZ", Team: "unknown", LifeState: "alive", Bytes: 128},
+	}
+	turns := joinVoicePackets(packets, periods, 128)
+	if len(turns) != 1 {
+		t.Fatalf("transient unknown team must merge into 1 continuous turn, got %d: %+v", len(turns), turns)
+	}
+	if turns[0].Team != "CT" || turns[0].PacketCount != 3 || turns[0].EncodedBytes != 384 {
+		t.Fatalf("unexpected merged turn: %+v", turns[0])
+	}
+}
+
+func TestSelectVoiceSpeakerPlayerPrefersActiveTeamSlot(t *testing.T) {
+	const targetSteamID = uint64(76561198828038868)
+	staleUnassigned := &democommon.Player{
+		SteamID64:   targetSteamID,
+		EntityID:    3,
+		UserID:      12,
+		Name:        "SteelZKZ",
+		Team:        democommon.TeamUnassigned,
+		IsConnected: false,
+	}
+	liveCT := &democommon.Player{
+		SteamID64:   targetSteamID,
+		EntityID:    11,
+		UserID:      25,
+		Name:        "SteelZKZ",
+		Team:        democommon.TeamCounterTerrorists,
+		IsConnected: true,
+	}
+	otherPlayer := &democommon.Player{
+		SteamID64:   76561198000000001,
+		EntityID:    1,
+		UserID:      2,
+		Name:        "Other",
+		Team:        democommon.TeamTerrorists,
+		IsConnected: true,
+	}
+
+	got := selectVoiceSpeakerPlayer([]*democommon.Player{otherPlayer, staleUnassigned, liveCT}, targetSteamID, 10)
+	if got != liveCT {
+		t.Fatalf("expected live CT slot %+v regardless of slice order, got %+v", liveCT, got)
+	}
+	gotReversed := selectVoiceSpeakerPlayer([]*democommon.Player{liveCT, staleUnassigned, otherPlayer}, targetSteamID, 10)
+	if gotReversed != liveCT {
+		t.Fatalf("expected live CT slot %+v when reversed, got %+v", liveCT, gotReversed)
 	}
 }
